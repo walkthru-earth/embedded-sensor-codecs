@@ -167,6 +167,7 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(missing_selected_column
             "module_column_missing_from_board_fields")
         embedded_sensor_codecs_refused(dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(dropped_pms_identity "nodiscard")
         embedded_sensor_codecs_refused(short_crc_word "sen6x_crc8")
         embedded_sensor_codecs_refused(dropped_sen5x_identify "nodiscard")
         embedded_sensor_codecs_refused(dropped_sps30_identify "nodiscard")
@@ -224,6 +225,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         # "static assertion failed" on one line.
         embedded_sensor_codecs_refused(overlapping_slots
             "static assertion failed.*two modules write one board column")
+        embedded_sensor_codecs_refused(malformed_pms_layout
+            "static assertion failed.*pms_layout_table_inconsistent")
         embedded_sensor_codecs_refused(s8_input_read_count
             "static assertion failed.*senseair_s8_read_count")
         embedded_sensor_codecs_refused(s8_holding_read_count

@@ -7,9 +7,11 @@
 
 #include "check.h"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <optional>
 
 namespace {
 namespace plantower = embedded_sensor_codecs::plantower;
@@ -21,6 +23,33 @@ constexpr std::int64_t kWarmupUs = 30000000;
 constexpr std::uint32_t kStaleAfterMs = 5000;
 constexpr std::uint32_t kRewakeAfterMs = kStaleAfterMs;
 constexpr std::int64_t kSecond = 1000000;
+
+// The model check. A variant not settled yet is pending, never a mismatch,
+// and a settled variant is a mismatch only when the board does not list it.
+using plantower::check_variant;
+using plantower::PmsVariant;
+using plantower::VariantCheck;
+constexpr std::array kWaveshareVariants{PmsVariant::Pms5003t};
+constexpr std::array kAnyVariant{PmsVariant::Pmsx003, PmsVariant::Pms5003t,
+                                 PmsVariant::Pms5003s, PmsVariant::Pms5003st,
+                                 PmsVariant::Pms3003};
+static_assert(check_variant(std::nullopt, kWaveshareVariants) ==
+              VariantCheck::Pending);
+static_assert(check_variant(PmsVariant::Pms5003t, kWaveshareVariants) ==
+              VariantCheck::Supported);
+static_assert(check_variant(PmsVariant::Pmsx003, kWaveshareVariants) ==
+              VariantCheck::Unsupported);
+static_assert(check_variant(std::nullopt, {}) == VariantCheck::Pending);
+static_assert(check_variant(PmsVariant::Pms3003, {}) ==
+              VariantCheck::Unsupported);
+// Every variant a board lists is supported once detected.
+consteval bool every_listed_variant_supported() {
+  for (const auto variant : kAnyVariant)
+    if (check_variant(variant, kAnyVariant) != VariantCheck::Supported)
+      return false;
+  return true;
+}
+static_assert(every_listed_variant_supported());
 
 // The first frame since boot keeps the boot wake, whatever the delay.
 static_assert(wake_after_frame(0, false, 0, 2 * kSecond, kRewakeAfterMs) == 0);

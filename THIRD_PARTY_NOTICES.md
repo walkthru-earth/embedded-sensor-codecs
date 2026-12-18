@@ -27,6 +27,7 @@ file shows no import from another project, and the firmware
 | File here | Firmware source | First firmware commit | Written from |
 | :--- | :--- | :--- | :--- |
 | `include/embedded_sensor_codecs/pms_frame.h`, `src/pms_frame.cpp` | `firmware/common/sensors/src/pms_frame.h`, `pms_frame.cpp` | `647c9a6` (2026-09-08, in the CoreS3 sketch), moved in `b740a68` | Plantower PMSA003 and PMS5003T datasheets |
+| The PMS variant table, auto detection, command encoders and answer, and `check_variant()` in `pms_frame.h`, `pms_frame.cpp` and `pms_status.h` | none, written here for 1.2.0 | | Plantower PMS5003 V2.3 and PTQ3004 V1.0, PMS5003T PTQ3007 V1.1, PMS5003S V2.2, PMS5003ST V2.6, PMSA003 V2.6, PMS7003 V2.2, PMS7003M V2.5 and PMS9103M PTQ3064 V1.2 data manuals, and the PMSX0XX V1.2 distributor manual for the 24-byte frame. The detection rule is our own. No Plantower or library code |
 | `include/embedded_sensor_codecs/pms_status.h` | `firmware/common/sensors/src/pms_status.h` | `75ab4a4` (2026-11-18) | OpenSensor row status rule, no external source |
 | `include/embedded_sensor_codecs/sen6x.h` | `firmware/common/sensors/src/os_sen6x.h` | `95f69f5` (2026-11-17) | Sensirion SEN6x datasheet version 1.0, sections 4.3 to 4.8. No Sensirion driver code |
 | `include/embedded_sensor_codecs/ltr553.h` | `firmware/common/sensors/src/os_ltr553.h` | `a02cb8e` (2026-09-08) | Lite-On LTR-553ALS-WA datasheet Rev 1.0 |
@@ -89,7 +90,7 @@ scale factors and timings. Facts are not copied code.
 
 | Part | Document |
 | :--- | :--- |
-| Plantower PMSA003, PMS5003T | Plantower product datasheets, 32-byte UART protocol |
+| Plantower PMS family | PMS5003 data manual V2.3 and PTQ3004-2015 V1.0, PMS5003T PTQ3007-2015 V1.1, PMS5003S V2.2, PMS5003ST V2.6, PMSA003 V2.6, PMS7003 V2.2, PMS7003M V2.5, PMS9103M PTQ3064 V1.2, and the PMSX0XX V1.2 distributor manual (Shanghai One-xin) for the 24-byte PMS2003 and PMS3003 frame |
 | Sensirion SEN6x | SEN6x datasheet, version 1.0, October 2026 |
 | Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
 | Sensirion SEN5x | SEN5x datasheet, version 2 (D1), March 2022. Application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals". Neither page shows a date. The SEN55 product page lists them as 11/2022 and 03/2023, and their PDF metadata says 2022-02-23 and 2023-06-28. The raw note file name says v2 D1. Comments of `sen5x_i2c.h` and `sen5x_i2c.c` in github.com/Sensirion/embedded-i2c-sen5x at commit 890335056283b0efb51c921fc06a0c1626a19953 (2025-11-05), read for facts only |
