@@ -1,0 +1,14 @@
+# Host builds. build/ holds the compile_commands.json that .clangd reads.
+build/
+build-*/
+cmake-build-*/
+.cache/
+.DS_Store
+*.o
+*.a
+*.dSYM/
+# ESP-IDF example
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
