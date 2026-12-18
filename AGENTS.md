@@ -25,8 +25,21 @@ The first consumer is the OpenSensor firmware
   column mapping stays in the caller. Numbers are always caller arguments.
 - Cite the datasheet section for every register, command, scale and timing.
   Mark project heuristics as such, for example the MAX17048 120% SOC limit.
-- One part, one header. A layout that differs per variant (SEN63C versus
-  SEN66) gets its own decode, never a shared one.
+- One part or one family, one header. A family whose members share an
+  address and framing keeps one descriptor per variant in a `static
+  constexpr` table checked at build time (`Sen6x::kLayouts`), and its decode
+  reads only what that descriptor says. Never a guessed shared decode. A
+  member with another address or command set gets its own header.
+- A family driver gates every command by the identified variant and, where
+  the datasheet ties a command to a firmware version, by that version. It
+  returns a distinct error with no bus traffic instead of sending a command
+  the variant does not list, since a sensor's reaction to one is not
+  documented.
+- A family header has `enum class <Family>Variant : std::uint8_t` numbered
+  from 1, never 0, which consumers keep for unknown, a
+  `<family>_variant_name()`, a `kAddresses` array, an `identify()` that only
+  reads and returns a distinct error rather than guess, and a constexpr
+  capability description per variant.
 
 ## C++ rules
 

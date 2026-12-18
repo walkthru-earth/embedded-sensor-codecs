@@ -28,6 +28,12 @@ static_assert(codecs::kVersionMajor == EMBEDDED_SENSOR_CODECS_VERSION_MAJOR);
 // The decoders run at compile time.
 static_assert(codecs::Max17048::decode(0xd200, 0x6400).millivolts == 4200);
 static_assert(*codecs::Sen6x::decode_sen63c({1, 2, 3, 4, 5, 6, 7}).co2_ppm == 7);
+static_assert(*codecs::Sen6x::decode_measured<codecs::Sen6xVariant::Sen66>(
+                   {1, 2, 3, 4, 5, 6, 7, 8, 9})
+                   .co2_ppm == 9);
+static_assert(!codecs::Sen6x::decode_measured<codecs::Sen6xVariant::Sen66>(
+                   {1, 2, 3, 4, 5, 6, 7, 8, 0xFFFF})
+                   .co2_ppm);
 static_assert(codecs::sensirion_crc8(std::array<std::uint8_t, 2>{0xBE, 0xEF}) ==
               0x92);
 static_assert(*codecs::Sps30::decode_measured_values({0x3F80, 0})
