@@ -79,10 +79,11 @@
 // compatible switch at that address, unless the board selects its channel
 // again afterwards.**
 //
-// SHT40-CD1B at 0x46. identify_bosch() and Bmp5xx::identify() write 0x01
-// and then 0x02 as register pointers. A Sensirion SHT40-CD1B uses 0x46
-// (SHT4x datasheet version 7.3, June 2026, tables 11 and 12), and neither
-// byte is an SHT4x command (table 8). An SHT4x hands out a finished result
+// SHT4x at 0x46. identify_bosch() and Bmp5xx::identify() write 0x01 and
+// then 0x02 as register pointers. Every Sensirion SHT4x ordered with the C
+// address option uses 0x46 (SHT4x datasheet version 7.3, June 2026, table
+// 11), and table 12 lists the SHT40-CD1B as one. Neither byte is an SHT4x
+// command (table 8). An SHT4x hands out a finished result
 // once and deletes it after the first acknowledged read header (SHT4x 4.1),
 // so the CHIP_ID read can take the first byte of a waiting result, which is
 // then lost. That byte is the temperature MSB, 0x50 or 0x51 between about
@@ -90,7 +91,9 @@
 // named, and on an SHT4x it most likely gets a NACK because the result is
 // gone, which gives ReadFailed. What an SHT4x does with an unlisted command
 // is not in its datasheet. **Never probe 0x46 on a board that may carry an
-// SHT40-CD1B.**
+// SHT4x there, such as the SHT40-CD1B.** `sht4x.h` and identify_0x46() in
+// `climate_identify.h` are the SHT4x side, and that file says what its
+// probe does to a BMP5xx.
 //
 // Other parts at 0x76 and 0x77, for example the TE MS5611, and other parts
 // at 0x46 and 0x47 were not surveyed.
@@ -278,7 +281,7 @@ classify_bosch(std::uint8_t address, std::uint8_t d0, std::uint8_t r00,
 // is 0x61 and 0x00 names no BMP3xx, or 0x01 only on a BMP390. Every byte
 // read comes back in `bytes`, also on failure. Each read writes its register
 // number first. The top of this file says what that does to an I2C switch
-// at 0x76 or 0x77 and to an SHT40-CD1B at 0x46, and when not to call this.
+// at 0x76 or 0x77 and to an SHT4x at 0x46, and when not to call this.
 [[nodiscard]] inline BoschIdentifyResult
 identify_bosch(const BoschIo &io, std::uint8_t address) noexcept {
   BoschIdentifyResult result;

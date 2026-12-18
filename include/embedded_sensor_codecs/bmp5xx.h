@@ -36,9 +36,11 @@
 // 4.3.2).
 //
 // Other devices at 0x46 and 0x47. identify() writes 0x01 and then 0x02 as
-// register pointers. A Sensirion SHT40-CD1B also sits at 0x46 (SHT4x
-// datasheet version 7.3, June 2026, tables 11 and 12). Neither byte is an
-// SHT4x command (table 8), and the datasheet does not say what the sensor
+// register pointers. Every Sensirion SHT4x ordered with the C address
+// option sits at 0x46 (SHT4x datasheet version 7.3, June 2026, table 11),
+// and table 12 lists the SHT40-CD1B as one. `sht4x.h` and identify_0x46()
+// in `climate_identify.h` are the SHT4x side. Neither byte is an SHT4x
+// command (table 8), and the datasheet does not say what the sensor
 // does with an unlisted command. An SHT4x hands out a finished result once
 // and deletes it after the first acknowledged read header, and it NACKs a
 // read header while it measures (SHT4x 4.1). So identify() can take the
@@ -47,7 +49,8 @@
 // chip ids. The REV_ID read must then return 0x32 before a part is named.
 // On an SHT4x the second read header most likely gets a NACK, because the
 // result is gone, which gives ReadFailed. That too is unlisted behavior.
-// **Never call identify() at 0x46 on a board that may carry an SHT40-CD1B.**
+// **Never call identify() at 0x46 on a board that may carry an SHT4x
+// there, such as the SHT40-CD1B.**
 // Name the part from the board instead. Other parts at 0x46 and 0x47 were
 // not surveyed.
 
@@ -360,8 +363,8 @@ public:
   // A read of CHIP_ID at 0x01, and then of REV_ID at 0x02 only when CHIP_ID
   // names a part. Both must match before a part is named. Each read first
   // writes its register number, and a BMP5xx takes no setting from that.
-  // What the two pointer bytes do to an SHT40-CD1B at 0x46 is at the top of
-  // this file. Never call this at 0x46 on a board that may carry one.
+  // What the two pointer bytes do to an SHT4x at 0x46 is at the top of this
+  // file. Never call this at 0x46 on a board that may carry one.
   // CHIP_ID is 0 until the part has booted (BMP581 4.3.9), which reads as
   // UnknownChipId.
   [[nodiscard]] static std::expected<Bmp5xxIdentity, Bmp5xxError>

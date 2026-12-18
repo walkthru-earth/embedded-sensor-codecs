@@ -51,7 +51,7 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/sht2x.h` | none, written here | | Sensirion SHT20, SHT21, SHT25 datasheets version 5, the SHT2x CRC and Electronic Identification Code notes, TE HTU21D(F) datasheets HPC199_6 and HPC199_3, Silicon Labs Si7021-A20 datasheet revision 1.2 and Si7013-A20 datasheet revisions 1.1 and 1.3. No vendor driver code |
 | `include/embedded_sensor_codecs/hdc1080.h` | none, written here | | TI HDC1080 datasheet SNAS672A and HDC1050 datasheet SNAS658C. No TI driver code |
 | `include/embedded_sensor_codecs/aht2x.h` | none, written here | | Aosong AHT10 datasheet version 1.2, AHT20 data sheet version 1.0 (May 2021) and manual version 1.1, and AHT21 datasheet version 1.0. No Aosong sample code |
-| `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h` | none, written here | | The datasheets above and TI INA219 datasheet SBOS448G for the parts that share the addresses |
+| `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h` | none, written here | | The datasheets above, TI INA219 datasheet SBOS448G and the Bosch BMP581 and BMP585 datasheets for the parts that share the addresses |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here | | The Bosch Sensortec datasheets listed below, the TI TCA9548A datasheet and the Sensirion SHT4x datasheet. Register widths and the BME68x variant id values were read from the Bosch BME68x Sensor API as facts. No Bosch driver code and no BSEC |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
@@ -130,7 +130,7 @@ scale factors and timings. Facts are not copied code.
 | Winsen MH-Z19B | MH-Z19B User's Manual, version 1.2, valid from 2017-03-22, and version 1.0 for the older 0x99 layout |
 | Winsen MH-Z19C | MH-Z19C User's Manual, version 1.2, issue 2021-05-14 |
 | Microchip MCP4725 | Datasheet DS22039D, 2009, read only to say what the SCD4x and SCD30 identify writes do to it at a shared address |
-| Sensirion SHT4x | SHT4x datasheet, version 7.3, June 2026 |
+| Sensirion SHT4x | SHT4x datasheet, version 7.3, June 2026, also for what the BMP5xx id reads do to an SHT4x at 0x46 |
 | Sensirion SHT3x-DIS | SHT3x-DIS datasheet, version 7, December 2022, and SHT3x Electronic Identification Code application note, version 3, January 2023 |
 | Sensirion SHT20, SHT21, SHT25 | SHT20, SHT21 and SHT25 datasheets, version 5, October 2022, SHT2x CRC Calculation note, and SHT2x Electronic Identification Code note, version 1.1, October 2009 |
 | TE Connectivity (MEAS) HTU21D(F) | HTU21D(F) datasheets HPC199_6, October 2014, and HPC199_3, October 2013 |
@@ -148,4 +148,3 @@ scale factors and timings. Facts are not copied code.
 | Bosch Sensortec BMP581 | BST-BMP581-DS004-13, revision 1.13, April 2025 |
 | Bosch Sensortec BMP585 | BST-BMP585-DS003-02, revision 1.2, March 2024 |
 | Texas Instruments TCA9548A | SCPS207H, May 2012, revised September 2024, for what the Bosch id reads do to a switch at 0x76 or 0x77 |
-| Sensirion SHT4x | Datasheet version 7.3, June 2026, for what the BMP5xx id reads do to an SHT40-CD1B at 0x46 |
