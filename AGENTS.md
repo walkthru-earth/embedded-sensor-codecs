@@ -107,7 +107,8 @@ comment, and the `espressif/idf` image by digest.
 All code here is Walkthru.Earth code under CC-BY-4.0. There is no
 third-party code. `THIRD_PARTY_NOTICES.md` records the origin of every file.
 Never copy vendor driver code (Sensirion, Plantower, Lite-On, Analog Devices,
-ScioSense, Senseair, Winsen or any library). Write from the datasheet. Sensirion's Gas Index
+ScioSense, Senseair, Winsen, TE Connectivity, Silicon Labs, Texas
+Instruments, Aosong or any library). Write from the datasheet. Sensirion's Gas Index
 Algorithm for the SGP40 and SGP41 VOC and NOx Index is separately licensed
 vendor code. Never copy or reimplement it, `sgp4x.h` outputs raw ticks only. If third-party code is ever added,
 it keeps its own license and headers, gets a row in `THIRD_PARTY_NOTICES.md`
