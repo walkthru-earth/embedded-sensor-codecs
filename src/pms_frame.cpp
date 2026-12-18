@@ -9,7 +9,9 @@ namespace embedded_sensor_codecs::plantower {
 namespace {
 
 [[nodiscard]] constexpr PmsLayout layout_of(PmsVariant variant) noexcept {
-  // The table is in enum order, checked by layouts_consistent().
+  // Only called with a pinned or locked variant, which always names a row.
+  // The constructor drops a pin that names none. The table is in enum order,
+  // checked by layouts_consistent().
   return kPmsLayouts[std::to_underlying(variant) - 1];
 }
 
@@ -105,12 +107,7 @@ std::optional<Frame> Parser::try_complete(const PmsContext *context) noexcept {
     const std::size_t total = 4U + length;
     if (used_ < total)
       return std::nullopt;
-    const auto sum = std::accumulate(
-        buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(total - 2),
-        std::uint16_t{0}, [](std::uint16_t accumulated, std::uint8_t value) {
-          return static_cast<std::uint16_t>(accumulated + value);
-        });
-    if (sum != word_at(total - 2)) {
+    if (!checksum_ok(total)) {
       ++checksum_failures_;
       shift_to_next_header();
       continue;
@@ -137,7 +134,32 @@ std::optional<Frame> Parser::try_complete(const PmsContext *context) noexcept {
     Frame frame = decode(length);
     last_version_ = frame.values.firmware_version;
     consume(total);
+    drain_answers();
     return frame;
+  }
+}
+
+bool Parser::checksum_ok(std::size_t total) const noexcept {
+  const auto sum = std::accumulate(
+      buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(total - 2),
+      std::uint16_t{0}, [](std::uint16_t accumulated, std::uint8_t value) {
+        return static_cast<std::uint16_t>(accumulated + value);
+      });
+  return sum == word_at(total - 2);
+}
+
+// After a data frame, records whole command answers that already sit at the
+// front of the buffer, so one is not held back until the next push. Stops
+// at anything else, which the next push handles. A data frame left behind
+// is never complete, because a rejected candidate holds at most 40 bytes and
+// the frame just returned took at least 24 of them.
+void Parser::drain_answers() noexcept {
+  constexpr std::size_t kAnswerBytes = 4U + kAnswerLength;
+  while (used_ >= kAnswerBytes && buffer_[0] == 0x42 && buffer_[1] == 0x4d &&
+         word_at(2) == kAnswerLength && checksum_ok(kAnswerBytes)) {
+    ++command_answers_;
+    last_answer_ = PmsCommandAnswer{.command = buffer_[4], .data = buffer_[5]};
+    consume(kAnswerBytes);
   }
 }
 
@@ -255,6 +277,10 @@ std::expected<PmsIdentity, PmsError> Parser::identify() const noexcept {
   return PmsIdentity{.variant = *variant,
                      .pinned = pinned_.has_value(),
                      .firmware_version = last_version_};
+}
+
+void Parser::note_wake(std::int64_t wake_us) noexcept {
+  detector_.start_wake(wake_us);
 }
 
 void Parser::reset_detection() noexcept {

@@ -87,6 +87,7 @@ static_assert(codecs::climate_crc8(std::span<const std::uint8_t, 2>(
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
   codecs::plantower::Parser automatic{};
+  automatic.note_wake(0);
   codecs::Sfa30UartParser shdlc;
   codecs::SenseairS8Parser s8;
   codecs::Mhz19Parser mhz19;

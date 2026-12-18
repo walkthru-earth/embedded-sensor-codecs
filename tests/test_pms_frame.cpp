@@ -565,6 +565,63 @@ consteval bool larger_bin_above_smaller() {
 }
 static_assert(larger_bin_above_smaller());
 
+// A six-bin sensor in dust whose >5 and >10 um counts read as 25.0 C and
+// 20.0 %, matching the reference, on some updates by chance. Its version
+// rules Pms5003s out, and only agreement rules Pmsx003 out. Pms5003t locks
+// only once kReferenceAgreementsToLock updates agreed, never on 3 or 9.
+consteval bool coincident_agreement(std::uint16_t agreeing, bool locks) {
+  plantower::PmsDetector detector;
+  constexpr plantower::PmsReference reference{
+      .temperature_c = 25.0f, .relative_humidity_percent = 20.0f};
+  for (std::uint16_t pm = 1; pm <= 20; ++pm) {
+    // The rest read as 90.0 C and 10.0 %, warm, so they count for nothing.
+    const bool agrees = pm <= agreeing;
+    detector.observe(words(pm, 3000, agrees ? 250 : 900, agrees ? 200 : 100,
+                           0x9800),
+                     kSettled + pm * kSecond, kWake, reference);
+  }
+  return detector.evidence().reference_agreements == agreeing &&
+         detector.evidence().against_pmsx003 == agreeing &&
+         detector.evidence().against_pms5003t == 0 &&
+         (locks ? detector.variant() == PmsVariant::Pms5003t
+                : !detector.variant());
+}
+static_assert(coincident_agreement(3, false));
+static_assert(coincident_agreement(9, false));
+static_assert(coincident_agreement(10, true));
+
+// A lock that needs no agreement is not held back by the floor. Clean bins
+// rule Pmsx003 out from the frame, so three agreements are enough.
+consteval bool agreement_floor_only_when_needed() {
+  plantower::PmsDetector detector;
+  for (std::uint16_t pm = 1; pm <= 20; ++pm)
+    detector.observe(words(pm, 40, 251, 634, 0x0700), kSettled + pm * kSecond,
+                     kWake,
+                     pm <= 3 ? std::optional{plantower::PmsReference{
+                                   .temperature_c = 25.0f,
+                                   .relative_humidity_percent = 63.0f}}
+                             : std::nullopt);
+  return detector.variant() == PmsVariant::Pms5003t &&
+         detector.evidence().reference_agreements == 3;
+}
+static_assert(agreement_floor_only_when_needed());
+
+// start_wake() drops a lock at once and keeps the new stamp.
+consteval bool start_wake_drops_lock() {
+  plantower::PmsDetector detector;
+  run(detector, 20, 40, 251, 634, 0x0700);
+  if (detector.variant() != PmsVariant::Pms5003t)
+    return false;
+  detector.start_wake(kWake * 9);
+  if (detector.variant() || detector.evidence().distinct_updates != 0)
+    return false;
+  // The same stamp does not restart, so updates after the settle time count.
+  detector.observe(words(1, 40, 251, 634, 0x0700), kWake * 9 + 31 * kSecond,
+                   kWake * 9, std::nullopt);
+  return detector.evidence().distinct_updates == 1;
+}
+static_assert(start_wake_drops_lock());
+
 // A reference that is not finite is ignored.
 consteval bool non_finite_reference_ignored() {
   plantower::PmsDetector detector;
@@ -740,6 +797,85 @@ void auto_resets() {
   CHECK(parser.evidence().distinct_updates == 0);
 }
 
+// note_wake() before push makes the first frame of a new wake decode without
+// the old lock.
+void note_wake_before_push() {
+  plantower::Parser parser{};
+  for (std::uint16_t pm = 1; pm <= plantower::kLockMinimumUpdates; ++pm)
+    static_cast<void>(feed(parser, frame32(pm, 40, 251, 634, 0x0700),
+                           {.now_us = kSettled, .wake_us = kWake,
+                            .reference = std::nullopt}));
+  CHECK(parser.evidence().state == PmsDetection::Locked);
+  constexpr std::int64_t kNextWake = kSettled * 4;
+  parser.note_wake(kNextWake);
+  CHECK(parser.evidence().state == PmsDetection::Unknown);
+  // Without note_wake this frame would decode with the old lock.
+  const auto result =
+      feed(parser, frame32(300, 40, 251, 634, 0x0700),
+           {.now_us = kNextWake + kSecond, .wake_us = kNextWake,
+            .reference = std::nullopt});
+  CHECK(result.has_value() && !result->variant &&
+        !result->values.temperature_c);
+  CHECK(parser.evidence().distinct_updates == 0);
+}
+
+// A value that names no variant is not a pin, the parser runs in auto mode.
+void invalid_pin() {
+  for (const std::uint8_t raw : {std::uint8_t{0}, std::uint8_t{6},
+                                 std::uint8_t{255}}) {
+    plantower::Parser parser{static_cast<PmsVariant>(raw)};
+    CHECK(parser.evidence().state == PmsDetection::Unknown);
+    auto result = feed(parser, frame32(5, 40, 251, 634, 0x0700));
+    CHECK(result.has_value() && !result->variant &&
+          result->values.pm25_ug_m3 == 6);
+    result = feed(parser, build({11, 12, 13, 14, 15, 16, 0, 0, 0}));
+    CHECK(result.has_value() && result->variant == PmsVariant::Pms3003);
+    const auto identity = parser.identify();
+    CHECK(identity.has_value() && !identity->pinned);
+    CHECK(parser.length_failures() == 0);
+  }
+}
+
+// The error byte is unknown while the layout is. The legacy field then
+// holds 0, and only values.error_code tells the two apart.
+void error_byte_unknown_until_locked() {
+  plantower::Parser parser{};
+  auto result = feed(parser, frame32(5, 40, 251, 634, 0x0733));
+  CHECK(result.has_value() && !result->variant);
+  CHECK(!result->values.error_code && !result->values.firmware_version);
+  CHECK(result->sensor_error == 0 && result->firmware_version == 0);
+  plantower::Parser pinned{PmsVariant::Pms5003t};
+  result = feed(pinned, frame32(5, 40, 251, 634, 0x0733));
+  CHECK(result.has_value() && result->values.error_code == 0x33 &&
+        result->sensor_error == 0x33);
+}
+
+// A rejected 40-byte candidate holding a 24-byte frame and then a whole
+// command answer. The answer is recorded on the byte that returns the frame,
+// and the partial header after it waits for the next push.
+void answer_after_recovered_frame() {
+  plantower::Parser parser{};
+  const auto inner = build({11, 12, 13, 14, 15, 16, 0, 0, 0});
+  const auto answer = build({0xE101});
+  CHECK(inner.size() == 24 && answer.size() == 8);
+  std::vector<std::uint8_t> bytes{0x42, 0x4d, 0x00, 0x24};
+  bytes.insert(bytes.end(), inner.begin(), inner.end());
+  bytes.insert(bytes.end(), answer.begin(), answer.end());
+  const auto next = frame32(7, 40, 9, 2, 0x9800);
+  bytes.insert(bytes.end(), next.begin(), next.begin() + 4);
+  CHECK(bytes.size() == 40);
+  const auto result = feed(parser, bytes);
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms3003);
+  CHECK(parser.checksum_failures() == 1 && parser.command_answers() == 1);
+  CHECK(parser.last_answer().has_value() &&
+        parser.last_answer()->command == 0xE1 &&
+        parser.last_answer()->data == 0x01);
+  std::optional<plantower::Frame> rest;
+  for (std::size_t index = 4; index < next.size(); ++index)
+    rest = parser.push(next[index]);
+  CHECK(rest.has_value() && rest->values.pm25_ug_m3 == 8);
+}
+
 // A pinned parser runs no detection, whatever the context.
 void pinned_skips_detection() {
   plantower::Parser parser{PmsVariant::Pmsx003};
@@ -789,6 +925,10 @@ int main() {
   auto_reference_and_fault();
   auto_resets();
   pinned_skips_detection();
+  note_wake_before_push();
+  invalid_pin();
+  error_byte_unknown_until_locked();
+  answer_after_recovered_frame();
   resync_inside_long_frame();
   return 0;
 }
