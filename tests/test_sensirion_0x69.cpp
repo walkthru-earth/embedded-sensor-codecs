@@ -196,7 +196,7 @@ void sps30_first() {
   for (const int reaction : {0, 1, 2}) {
     FakeSensirionBus bus;
     if (reaction == 0)
-      bus.nack_commands = {0xD002};
+      bus.nack_commands.push_back(0xD002);
     else if (reaction == 1)
       bus.replies.push_back({});
     else
