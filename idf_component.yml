@@ -1,5 +1,5 @@
 version: "1.1.0"
-description: "C++23 sensor codecs for ESP-IDF. Plantower PMSA003 and PMS5003T frames, Sensirion SEN6x family (SEN62, SEN63C, SEN65, SEN66, SEN68, SEN69C) I2C driver with CRC-8, per variant decode, identify and command gating, the Sensirion SPS30 I2C driver with float decode, LTR-553 and MAX17048 register drivers over borrowed bus callbacks, and the board-neutral OpenSensor module init error, column mapping and board renames. No heap, no exceptions."
+description: "C++23 sensor codecs for ESP-IDF. Plantower PMS family frames (24, 32 and 40 bytes) with variant detection and passive mode commands, Sensirion SEN6x family (SEN62, SEN63C, SEN65, SEN66, SEN68, SEN69C) I2C driver with CRC-8, per variant decode, identify and command gating, the Sensirion SPS30 I2C driver with float decode, LTR-553 and MAX17048 register drivers over borrowed bus callbacks, and the board-neutral OpenSensor module init error, column mapping and board renames. No heap, no exceptions."
 url: "https://github.com/walkthru-earth/embedded-sensor-codecs"
 repository: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"
 documentation: "https://github.com/walkthru-earth/embedded-sensor-codecs#readme"

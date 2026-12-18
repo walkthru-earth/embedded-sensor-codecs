@@ -429,6 +429,7 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 
 | Enum | Values |
 | :--- | :--- |
+| `PmsError` | `NoFrame`, `Undetermined`, `Fault` |
 | `Sen6xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `RestartTooSoon`, `OutOfRange`, `ConditioningWindow`, `UnknownVariant`, `NotSupported` |
 | `Sps30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct` |
 | `Sen5xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct`, `NotSupported` |

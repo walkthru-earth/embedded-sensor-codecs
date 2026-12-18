@@ -90,7 +90,7 @@ scale factors and timings. Facts are not copied code.
 
 | Part | Document |
 | :--- | :--- |
-| Plantower PMSA003, PMS5003T | Plantower product datasheets, 32-byte UART protocol |
+| Plantower PMS family | PMS5003 data manual V2.3 and PTQ3004-2015 V1.0, PMS5003T PTQ3007-2015 V1.1, PMS5003S V2.2, PMS5003ST V2.6, PMSA003 V2.6, PMS7003 V2.2, PMS7003M V2.5, PMS9103M PTQ3064 V1.2, and the PMSX0XX V1.2 distributor manual (Shanghai One-xin) for the 24-byte PMS2003 and PMS3003 frame |
 | Sensirion SEN6x | SEN6x datasheet, version 1.0, October 2026 |
 | Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
 | Sensirion SEN5x | SEN5x datasheet, version 2 (D1), March 2022. Application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals". Neither page shows a date. The SEN55 product page lists them as 11/2022 and 03/2023, and their PDF metadata says 2022-02-23 and 2023-06-28. The raw note file name says v2 D1. Comments of `sen5x_i2c.h` and `sen5x_i2c.c` in github.com/Sensirion/embedded-i2c-sen5x at commit 890335056283b0efb51c921fc06a0c1626a19953 (2025-11-05), read for facts only |
