@@ -11,28 +11,35 @@
 //  - SPS30 table 8 has Read Product Type, 0xD002, which always answers
 //    "00080000" and is the identifier the datasheet recommends (6.3.9). It
 //    has no 0xD014.
-//  - Both have 0xD033 (serial), 0xD100 (firmware version) and 0xD206
-//    (status). None of those three tells the two apart. The SEN5x version
-//    reply has a reserved second byte, the SPS30 one a minor version.
+//  - Both have 0xD033 (serial), 0xD100 (firmware version), 0xD206 (status),
+//    0x0202 (data ready) and 0x8004 (auto cleaning interval). None of them
+//    tells the two apart. Their replies have the same size and form on both.
 //
-// Neither datasheet says how the sensor reacts on I2C to a command id it does
-// not know. It may NACK the write, NACK the read, or answer with other data.
-// This helper does not rely on any of those. It accepts a family only when a
-// whole reply passes every CRC and holds that family's exact product string.
+// So no command that both datasheets define can tell an SPS30 from a SEN5x.
+// Any sequence that does sends one command to a sensor whose datasheet does
+// not list it, whenever the sensor present is not the one asked first.
+// Neither datasheet, nor the Sensirion drivers, says how the sensor reacts
+// on I2C to a command id it does not know. It may NACK the write, NACK the
+// read, or answer with other data. This helper does not rely on any of
+// those. It accepts a family only when a whole reply passes every CRC and
+// holds a product string of that family.
 //
 // The sequence, at most two command writes and two reads, all reads only.
-//  1. Write 0xD014, wait 20 ms (SEN5x table 12), read 16 words. A clean
-//     "SEN50", "SEN54" or "SEN55" is that SEN5x member, done in one
-//     transaction pair. Clean text that starts with "SEN5" but is none of the
-//     three is UnknownSen5xProduct, and nothing more is sent.
-//  2. Anything else, write 0xD002, no wait (SPS30 table 8 gives none), read 4
-//     words. A clean "00080000" is an SPS30.
-//  3. Otherwise NoAnswer when neither command write was acknowledged, and
-//     Unrecognized when something acknowledged but neither string matched.
+// `first` picks which family is asked first, SEN5x by default.
+//  - SEN5x step. Write 0xD014, wait 50 ms (sen5x.h, Sen5x::kReadProductName),
+//    read 16 words. A clean "SEN50", "SEN54" or "SEN55" is that member. A
+//    clean name of the SEN5x form that no source publishes is the SEN5x
+//    family with no member. Nothing else counts.
+//  - SPS30 step. Write 0xD002, no wait (SPS30 table 8 gives none), read 4
+//    words. A clean "00080000" is an SPS30.
+//  - When neither step matched, NoAnswer if neither command write was
+//    acknowledged, otherwise Unrecognized.
 //
-// SEN5x goes first because its one reply names the member, and the SPS30 has
-// one member only. That order is a project choice. Both orders cost at most
-// two command writes.
+// A board whose sensor is known sets `first` to that family. When it is
+// right, only commands that sensor's datasheet lists go on the bus. When it
+// is wrong, or when the board does not know, the sensor present gets one
+// command its datasheet does not list. The SEN5x default is a project
+// choice. Its one reply names the member, and the SPS30 has one member only.
 //
 // What the sequence does to other devices. A sleeping SPS30 has its I2C
 // interface off (SPS30 datasheet 6.3.5), so it reads as NoAnswer. A register
@@ -43,9 +50,10 @@
 // not say what a write to 0xD0 does. So call this only on a bus where
 // nothing but an SPS30 or a SEN5x can sit at 0x69.
 //
-// After a family is known, call Sen5x::identify() or Sps30::identify() for
-// the serial number and firmware version. That reads the product string once
-// more, which keeps the family drivers independent.
+// After a family is known, pass the member to the Sen5x constructor, or call
+// Sen5x::identify() or Sps30::identify() for the serial number and firmware
+// version. That reads the product string once more, which keeps the family
+// drivers independent.
 
 #include "embedded_sensor_codecs/sen5x.h"
 #include "embedded_sensor_codecs/sps30.h"
@@ -75,8 +83,9 @@ sensirion_0x69_family_name(Sensirion0x69Family family) noexcept {
   return "unknown";
 }
 
-// The family and its member. Exactly one of the two variants is set, the one
-// that matches `family`.
+// The family and its member. Only the variant of `family` can be set. For an
+// SPS30 it always is. For a SEN5x it is empty when the name is of the SEN5x
+// form but no source publishes it, an unknown member of a known family.
 struct Sensirion0x69Answer {
   Sensirion0x69Family family{};
   std::optional<Sen5xVariant> sen5x;
@@ -86,11 +95,9 @@ struct Sensirion0x69Answer {
 enum class [[nodiscard]] Sensirion0x69Error : std::uint8_t {
   IoUnset = 1,  // a callback is missing, no bus traffic at all
   NoAnswer = 2, // neither command write was acknowledged
-  // Something acknowledged, but no reply held a known product string with
-  // good CRCs.
+  // Something acknowledged, but no reply held a product string of either
+  // family with good CRCs.
   Unrecognized = 3,
-  // The product name starts with "SEN5" but is not SEN50, SEN54 or SEN55.
-  UnknownSen5xProduct = 4,
 };
 
 [[nodiscard]] constexpr const char *
@@ -102,8 +109,6 @@ sensirion_0x69_error_name(Sensirion0x69Error error) noexcept {
     return "no-answer";
   case Sensirion0x69Error::Unrecognized:
     return "unrecognized";
-  case Sensirion0x69Error::UnknownSen5xProduct:
-    return "unknown-sen5x-product";
   }
   return "unknown";
 }
@@ -122,21 +127,18 @@ sensirion_0x69_error_name(Sensirion0x69Error error) noexcept {
           .delay_ms = io.delay_ms};
 }
 
-// Step 1 of the sequence on a product name that read cleanly. A SEN5x
-// answer, UnknownSen5xProduct, or empty to go on to step 2.
-[[nodiscard]] constexpr std::optional<
-    std::expected<Sensirion0x69Answer, Sensirion0x69Error>>
+// The SEN5x step on a product name that read cleanly. Empty to go on.
+[[nodiscard]] constexpr std::optional<Sensirion0x69Answer>
 classify_sen5x_product_name(std::string_view name) noexcept {
-  if (const auto variant = sen5x_variant_from_name(name))
-    return Sensirion0x69Answer{.family = Sensirion0x69Family::Sen5x,
-                               .sen5x = *variant,
-                               .sps30 = std::nullopt};
-  if (name.starts_with("SEN5"))
-    return std::unexpected(Sensirion0x69Error::UnknownSen5xProduct);
-  return std::nullopt;
+  const auto variant = sen5x_variant_from_name(name);
+  if (!variant && !sen5x_is_family_name(name))
+    return std::nullopt;
+  return Sensirion0x69Answer{.family = Sensirion0x69Family::Sen5x,
+                             .sen5x = variant,
+                             .sps30 = std::nullopt};
 }
 
-// Step 2 of the sequence on a product type that read cleanly.
+// The SPS30 step on a product type that read cleanly. Empty to go on.
 [[nodiscard]] constexpr std::optional<Sensirion0x69Answer>
 classify_sps30_product_type(std::string_view type) noexcept {
   if (type != Sps30::kProductType)
@@ -146,36 +148,61 @@ classify_sps30_product_type(std::string_view type) noexcept {
                              .sps30 = Sps30Variant::Sps30};
 }
 
-// Runs the sequence above. Reads only, touches no configuration.
+// What one step learned. `acked` is true when the command write was
+// acknowledged.
+struct Sensirion0x69Step {
+  std::optional<Sensirion0x69Answer> answer;
+  bool acked = false;
+};
+
+[[nodiscard]] inline Sensirion0x69Step
+sensirion_0x69_sen5x_step(const Sen5xIo &io) noexcept {
+  Sen5x sen5x(io);
+  const auto name = sen5x.product_name();
+  if (!name)
+    return {.answer = std::nullopt,
+            .acked = name.error() != Sen5xError::WriteNack};
+  return {.answer = classify_sen5x_product_name(name->view()), .acked = true};
+}
+
+[[nodiscard]] inline Sensirion0x69Step
+sensirion_0x69_sps30_step(const Sen5xIo &io) noexcept {
+  Sps30 sps30(to_sps30_io(io));
+  const auto type = sps30.product_type();
+  if (!type)
+    return {.answer = std::nullopt,
+            .acked = type.error() != Sps30Error::WriteNack};
+  return {.answer = classify_sps30_product_type(type->view()), .acked = true};
+}
+
+// Runs the sequence above. Reads only, touches no configuration. A `first`
+// outside the enum asks the SEN5x first.
 [[nodiscard]] inline std::expected<Sensirion0x69Answer, Sensirion0x69Error>
-identify_sensirion_0x69(const Sen5xIo &io) noexcept {
+identify_sensirion_0x69(
+    const Sen5xIo &io,
+    Sensirion0x69Family first = Sensirion0x69Family::Sen5x) noexcept {
   if (io.write == nullptr || io.read == nullptr || io.delay_ms == nullptr)
     return std::unexpected(Sensirion0x69Error::IoUnset);
 
-  Sen5x sen5x(io);
-  const auto name = sen5x.product_name();
-  if (name) {
-    if (const auto answer = classify_sen5x_product_name(name->view()))
-      return *answer;
-  }
-
-  Sps30 sps30(to_sps30_io(io));
-  const auto type = sps30.product_type();
-  if (type) {
-    if (const auto answer = classify_sps30_product_type(type->view()))
-      return *answer;
-  }
-
-  const bool sen5x_acked = name || name.error() != Sen5xError::WriteNack;
-  const bool sps30_acked = type || type.error() != Sps30Error::WriteNack;
-  if (!sen5x_acked && !sps30_acked)
+  const bool sps30_first = first == Sensirion0x69Family::Sps30;
+  const auto one = sps30_first ? sensirion_0x69_sps30_step(io)
+                               : sensirion_0x69_sen5x_step(io);
+  if (one.answer)
+    return *one.answer;
+  const auto two = sps30_first ? sensirion_0x69_sen5x_step(io)
+                               : sensirion_0x69_sps30_step(io);
+  if (two.answer)
+    return *two.answer;
+  if (!one.acked && !two.acked)
     return std::unexpected(Sensirion0x69Error::NoAnswer);
   return std::unexpected(Sensirion0x69Error::Unrecognized);
 }
 
 [[nodiscard]] inline std::expected<Sensirion0x69Answer, Sensirion0x69Error>
-identify_sensirion_0x69(const Sps30Io &io) noexcept {
-  return identify_sensirion_0x69(to_sen5x_io(io));
+identify_sensirion_0x69(
+    const Sps30Io &io,
+    Sensirion0x69Family first = Sensirion0x69Family::Sen5x) noexcept {
+  return identify_sensirion_0x69(to_sen5x_io(io), first);
 }
 
 } // namespace embedded_sensor_codecs

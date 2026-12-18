@@ -33,13 +33,15 @@ static_assert(codecs::sensirion_0x69_family_name(Sensirion0x69Family::Sps30) ==
               "sps30");
 
 // The pure steps run at compile time.
-static_assert(codecs::classify_sen5x_product_name("SEN54").has_value());
-static_assert(codecs::classify_sen5x_product_name("SEN54")->has_value());
-static_assert(*(*codecs::classify_sen5x_product_name("SEN54"))->sen5x ==
+static_assert(*codecs::classify_sen5x_product_name("SEN54")->sen5x ==
               Sen5xVariant::Sen54);
-static_assert(!(*codecs::classify_sen5x_product_name("SEN54"))->sps30);
-static_assert(codecs::classify_sen5x_product_name("SEN57")->error() ==
-              Sensirion0x69Error::UnknownSen5xProduct);
+static_assert(!codecs::classify_sen5x_product_name("SEN54")->sps30);
+// An unpublished name of the SEN5x form is the family with no member.
+static_assert(codecs::classify_sen5x_product_name("SEN57")->family ==
+              Sensirion0x69Family::Sen5x);
+static_assert(!codecs::classify_sen5x_product_name("SEN57")->sen5x);
+static_assert(!codecs::classify_sen5x_product_name("SEN5").has_value());
+static_assert(!codecs::classify_sen5x_product_name("SEN66").has_value());
 static_assert(!codecs::classify_sen5x_product_name("00080000").has_value());
 static_assert(!codecs::classify_sen5x_product_name("").has_value());
 static_assert(codecs::classify_sps30_product_type("00080000")->family ==
@@ -71,7 +73,7 @@ void sen5x_members_in_one_pair() {
     CHECK(answer->family == Sensirion0x69Family::Sen5x);
     CHECK(answer->sen5x && *answer->sen5x == variant && !answer->sps30);
     CHECK((bus.commands == std::vector<std::uint16_t>{0xD014}));
-    CHECK((bus.delays == std::vector<std::uint32_t>{20}));
+    CHECK((bus.delays == std::vector<std::uint32_t>{50}));
     CHECK(bus.reads == 1 && bus.replies.empty());
   }
 }
@@ -126,12 +128,14 @@ void refusals() {
     CHECK(!answer && answer.error() == Sensirion0x69Error::NoAnswer);
     CHECK(bus.reads == 0);
   }
-  // A SEN5x member this library does not know. No SPS30 command is sent.
+  // A SEN5x member no source publishes is the family with no member. No
+  // SPS30 command is sent.
   {
     FakeSensirionBus bus;
     bus.reply_text("SEN53");
     const auto answer = codecs::identify_sensirion_0x69(bus.io<Sen5xIo>());
-    CHECK(answer.error() == Sensirion0x69Error::UnknownSen5xProduct);
+    CHECK(answer && answer->family == Sensirion0x69Family::Sen5x);
+    CHECK(!answer->sen5x && !answer->sps30);
     CHECK(bus.commands.size() == 1);
   }
   // Something acknowledges, but both replies fail their CRCs, as a register
@@ -171,8 +175,58 @@ void refusals() {
     CHECK(bus.commands.empty());
   }
   CHECK(std::strcmp(codecs::sensirion_0x69_error_name(
-                        Sensirion0x69Error::UnknownSen5xProduct),
-                    "unknown-sen5x-product") == 0);
+                        Sensirion0x69Error::Unrecognized),
+                    "unrecognized") == 0);
+}
+
+// With `first` set to the sensor present, only commands its datasheet lists
+// go on the bus.
+void sps30_first() {
+  // An SPS30 answers its own product type, one pair, no SEN5x command.
+  {
+    FakeSensirionBus bus;
+    bus.reply(kSps30Type);
+    const auto answer = codecs::identify_sensirion_0x69(
+        bus.io<Sps30Io>(), Sensirion0x69Family::Sps30);
+    CHECK(answer && answer->family == Sensirion0x69Family::Sps30);
+    CHECK((bus.commands == std::vector<std::uint16_t>{0xD002}));
+    CHECK(bus.delays.empty());
+  }
+  // A SEN5x under the wrong hint, whatever it does with 0xD002.
+  for (const int reaction : {0, 1, 2}) {
+    FakeSensirionBus bus;
+    if (reaction == 0)
+      bus.nack_commands = {0xD002};
+    else if (reaction == 1)
+      bus.replies.push_back({});
+    else
+      bus.reply_text("SEN55");
+    bus.reply_text("SEN55");
+    const auto answer = codecs::identify_sensirion_0x69(
+        bus.io<Sen5xIo>(), Sensirion0x69Family::Sps30);
+    CHECK(answer && answer->family == Sensirion0x69Family::Sen5x);
+    CHECK(answer->sen5x == Sen5xVariant::Sen55);
+    CHECK((bus.commands == std::vector<std::uint16_t>{0xD002, 0xD014}));
+    CHECK(bus.replies.empty());
+  }
+  // Nothing there, either order.
+  {
+    FakeSensirionBus bus;
+    bus.nack_write = true;
+    CHECK(codecs::identify_sensirion_0x69(bus.io<Sen5xIo>(),
+                                          Sensirion0x69Family::Sps30)
+              .error() == Sensirion0x69Error::NoAnswer);
+    CHECK(bus.commands.size() == 2);
+  }
+  // A hint outside the enum asks the SEN5x first.
+  {
+    FakeSensirionBus bus;
+    bus.reply_text("SEN50");
+    const auto answer = codecs::identify_sensirion_0x69(
+        bus.io<Sen5xIo>(), static_cast<Sensirion0x69Family>(9));
+    CHECK(answer && answer->sen5x == Sen5xVariant::Sen50);
+    CHECK((bus.commands == std::vector<std::uint16_t>{0xD014}));
+  }
 }
 
 void io_conversions() {
@@ -190,6 +244,7 @@ int main() {
   sen5x_members_in_one_pair();
   sps30_under_each_reaction();
   refusals();
+  sps30_first();
   io_conversions();
   return 0;
 }

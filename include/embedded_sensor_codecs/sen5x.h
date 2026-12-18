@@ -10,6 +10,10 @@
 //    "PM note"), command 0x0413.
 //  - Application note "How to read RH/T, VOC, and NOx raw signals", v2 D1,
 //    03/2023 (the "raw note"), command 0x03D2.
+//  - The command comments of Sensirion's embedded-i2c-sen5x driver,
+//    sen5x_i2c.h and sen5x_i2c.c at commit 890335056283 (2025-11-05) (the
+//    "Sensirion driver"). Read for facts only, the member list of each
+//    command, the unknown values and the waits.
 //
 // Interface (datasheet 6). Address 0x69, standard mode up to 100 kbit/s, no
 // clock stretching. The SEL pin must be pulled to GND before or when the
@@ -20,17 +24,38 @@
 // Framing (datasheet 6, Checksum Calculation). A command is a 16-bit id sent
 // MSB first with no CRC. Every data word is two bytes, MSB first, followed by
 // a CRC-8 (sensirion_crc.h). The controller writes the command, waits the
-// execution time of table 12, then reads N words of 3 bytes.
+// execution time, then reads N words of 3 bytes.
 //
-// Members (datasheet 1, table 1). All three share one hardware and firmware
-// interface and one measured values layout, so one decode serves them. A
-// quantity a member does not measure is left empty by the decode, whatever
-// word the sensor sent for it, because table 1 says a command applies only to
-// the outputs that product has.
+// Members (datasheet 1, table 1). All three share one measured values layout,
+// so one decode serves them. Each member has a descriptor, kSen5xDescriptors.
+// Every command carries the members that list it, and the driver sends a
+// command only to a member that lists it. Any other call returns NotSupported
+// with no bus traffic, because no source says how a SEN5x reacts to a command
+// it does not have. A quantity a member does not measure is left empty by the
+// decode, whatever word the sensor sent for it.
+//
+// Unknown member. A product name of the published form "SEN5x" (6.1.14) that
+// is none of SEN50, SEN54 and SEN55 is a SEN5x of unknown member. identify()
+// reports the family with no variant and never maps the name to a member. An
+// unknown member, and a driver before identify(), get only the commands and
+// quantities every member has.
+//
+// Where the Sensirion driver and the datasheet differ.
+//  - Unknown int16 words of 0x03C4. The datasheet says 0xFFFF, the Sensirion
+//    driver says 0x7FFF. The decode takes both, see kMeasuredFormat.
+//  - Waits. The datasheet gives under 20 ms for 0xD014 and 0xD033 and under
+//    100 ms for 0xD304. The Sensirion driver waits 50, 50 and 200 ms. A
+//    longer wait meets both, so this driver waits the longer one.
+//  - 0xD100. The datasheet gives byte 0 as the firmware version and byte 1
+//    as reserved. The Sensirion driver reads byte 1 as the minor version and
+//    reads three more words. This driver reads the one word both describe.
+//  - 0xD210. The datasheet has a write only clear. The Sensirion driver reads
+//    the status back after it. This driver only writes.
 //
 // Not implemented. The temperature compensation (0x60B2), warm start
-// (0x60C6), VOC and NOx tuning (0x60D0, 0x60E1), RH/T acceleration (0x60F7)
-// and VOC state (0x6181) commands. They change configuration, and no consumer
+// (0x60C6), VOC tuning (0x60D0), RH/T acceleration (0x60F7) and VOC state
+// (0x6181) commands, SEN54 and SEN55 only, and the NOx tuning (0x60E1), SEN55
+// only, per the Sensirion driver. They change configuration, and no consumer
 // needs them yet.
 
 #include "embedded_sensor_codecs/sensirion_crc.h"
@@ -68,9 +93,12 @@ enum class [[nodiscard]] Sen5xError : std::uint8_t {
   ReadNack = 3,  // the response read failed or came back short
   Crc = 4,       // a received word failed its CRC-8
   BadText = 5,   // a string reply holds a byte outside printable ASCII
-  // The product name read cleanly but is none of SEN50, SEN54 and SEN55.
-  // identify() never guesses a member.
+  // The product name read cleanly but is not of the SEN5x form, so this is
+  // no SEN5x.
   UnknownProduct = 6,
+  // The member does not list this command, or the member is unknown and not
+  // every member lists it. Nothing was sent.
+  NotSupported = 7,
 };
 
 [[nodiscard]] constexpr const char *
@@ -88,31 +116,20 @@ sen5x_error_name(Sen5xError error) noexcept {
     return "bad-text";
   case Sen5xError::UnknownProduct:
     return "unknown-product";
+  case Sen5xError::NotSupported:
+    return "not-supported";
   }
   return "unknown";
 }
 
 // The members of datasheet table 1. The numbers are stored by consumers and
-// never change. 0 is never used, the firmware keeps it for unknown.
+// never change. 0 is never used. An unknown member is an empty
+// std::optional<Sen5xVariant>, never a guessed value.
 enum class Sen5xVariant : std::uint8_t {
   Sen50 = 1,
   Sen54 = 2,
   Sen55 = 3,
 };
-
-// The product name each member reports, datasheet 6.1.14.
-[[nodiscard]] constexpr std::string_view
-sen5x_variant_name(Sen5xVariant variant) noexcept {
-  switch (variant) {
-  case Sen5xVariant::Sen50:
-    return "SEN50";
-  case Sen5xVariant::Sen54:
-    return "SEN54";
-  case Sen5xVariant::Sen55:
-    return "SEN55";
-  }
-  return "unknown";
-}
 
 // Which quantities a member fills, from datasheet table 1 and figure 5.
 struct Sen5xCapabilities {
@@ -129,53 +146,123 @@ struct Sen5xCapabilities {
   constexpr bool operator==(const Sen5xCapabilities &) const = default;
 };
 
-[[nodiscard]] constexpr Sen5xCapabilities
-sen5x_capabilities(Sen5xVariant variant) noexcept {
-  constexpr Sen5xCapabilities kPm{.pm_mass = true,
-                                  .pm_number = true,
-                                  .typical_particle_size = true};
-  switch (variant) {
-  case Sen5xVariant::Sen50:
-    return kPm;
-  case Sen5xVariant::Sen54:
-    return {.pm_mass = true,
-            .pm_number = true,
-            .typical_particle_size = true,
-            .relative_humidity = true,
-            .temperature = true,
-            .voc_index = true,
-            .rht_gas_only_mode = true};
-  case Sen5xVariant::Sen55:
-    return {.pm_mass = true,
-            .pm_number = true,
-            .typical_particle_size = true,
-            .relative_humidity = true,
-            .temperature = true,
-            .voc_index = true,
-            .nox_index = true,
-            .rht_gas_only_mode = true};
-  }
-  return {};
-}
+// The members that list a command. Bit n is the member whose variant number
+// is n, so bit 0 is never set.
+using Sen5xMembers = std::uint8_t;
+inline constexpr Sen5xMembers kSen5xAllMembers = 0b1110;
+// SEN54 and SEN55, the members with RH, T and gas sensors.
+inline constexpr Sen5xMembers kSen5xGasMembers = 0b1100;
 
-// One command id and its execution time from datasheet table 12, in
-// milliseconds.
+// One command, its execution time in milliseconds and the members that list
+// it.
 struct Sen5xCommand {
   std::uint16_t id = 0;
   std::uint16_t execution_ms = 0;
+  Sen5xMembers members = kSen5xAllMembers;
 };
 
+// One member. `bit` is its bit in Sen5xMembers.
+struct Sen5xDescriptor {
+  Sen5xVariant variant{};
+  std::string_view product_name;
+  Sen5xMembers bit = 0;
+  Sen5xCapabilities capabilities;
+};
+
+// Datasheet table 1, figure 1, figure 5 and 6.1.14.
+inline constexpr std::array<Sen5xDescriptor, 3> kSen5xDescriptors{{
+    {.variant = Sen5xVariant::Sen50,
+     .product_name = "SEN50",
+     .bit = 0b0010,
+     .capabilities = {.pm_mass = true,
+                      .pm_number = true,
+                      .typical_particle_size = true}},
+    {.variant = Sen5xVariant::Sen54,
+     .product_name = "SEN54",
+     .bit = 0b0100,
+     .capabilities = {.pm_mass = true,
+                      .pm_number = true,
+                      .typical_particle_size = true,
+                      .relative_humidity = true,
+                      .temperature = true,
+                      .voc_index = true,
+                      .rht_gas_only_mode = true}},
+    {.variant = Sen5xVariant::Sen55,
+     .product_name = "SEN55",
+     .bit = 0b1000,
+     .capabilities = {.pm_mass = true,
+                      .pm_number = true,
+                      .typical_particle_size = true,
+                      .relative_humidity = true,
+                      .temperature = true,
+                      .voc_index = true,
+                      .nox_index = true,
+                      .rht_gas_only_mode = true}},
+}};
+
+// What every member has, for an unknown member.
+inline constexpr Sen5xCapabilities kSen5xFamilyCapabilities{
+    .pm_mass = true, .pm_number = true, .typical_particle_size = true};
+
+// The descriptor of a member, empty for a value outside the enum.
+[[nodiscard]] constexpr std::optional<Sen5xDescriptor>
+sen5x_descriptor(Sen5xVariant variant) noexcept {
+  for (const auto &descriptor : kSen5xDescriptors) {
+    if (descriptor.variant == variant)
+      return descriptor;
+  }
+  return std::nullopt;
+}
+
+// The product name each member reports, datasheet 6.1.14.
+[[nodiscard]] constexpr std::string_view
+sen5x_variant_name(Sen5xVariant variant) noexcept {
+  const auto descriptor = sen5x_descriptor(variant);
+  return descriptor ? descriptor->product_name : std::string_view("unknown");
+}
+
+// What a member fills. An empty member, or a value outside the enum, gets
+// what every member has.
+[[nodiscard]] constexpr Sen5xCapabilities
+sen5x_capabilities(std::optional<Sen5xVariant> member) noexcept {
+  const auto descriptor = member ? sen5x_descriptor(*member) : std::nullopt;
+  return descriptor ? descriptor->capabilities : kSen5xFamilyCapabilities;
+}
+
+// True when the member lists the command. An empty member only gets the
+// commands every member lists.
+[[nodiscard]] constexpr bool
+sen5x_supports(Sen5xCommand command,
+               std::optional<Sen5xVariant> member) noexcept {
+  const auto descriptor = member ? sen5x_descriptor(*member) : std::nullopt;
+  if (!descriptor)
+    return command.members == kSen5xAllMembers;
+  return (command.members & descriptor->bit) != 0;
+}
+
+// How one received word decodes. `unknown` holds the words that mean no
+// value. Both entries are the same when the sources give one.
+struct Sen5xWordFormat {
+  bool is_signed = false;
+  float scale = 1.0f;
+  std::array<std::uint16_t, 2> unknown{0xFFFF, 0xFFFF};
+};
+
+// A word scaled per its format, empty when it is an unknown word.
+[[nodiscard]] constexpr std::optional<float>
+sen5x_scaled(std::uint16_t word, const Sen5xWordFormat &format) noexcept {
+  if (word == format.unknown[0] || word == format.unknown[1])
+    return std::nullopt;
+  if (format.is_signed)
+    return static_cast<float>(std::bit_cast<std::int16_t>(word)) /
+           format.scale;
+  return static_cast<float>(word) / format.scale;
+}
+
 // Measured values, 0x03C4, datasheet 6.1.5. Raw words are kept in datasheet
-// order (PM1, PM2.5, PM4, PM10, RH, T, VOC, NOx) for provenance.
-//
-// A field is empty when the member does not measure it, or when the sensor
-// reports the word as unknown. Datasheet 6.1.5 says an unknown value reads
-// 0xFFFF, and the PM words read 0xFFFF in RHT/Gas-Only Measurement Mode. For
-// the int16 words (RH, T, VOC, NOx) the driver also takes 0x7FFF as unknown,
-// the value the raw note gives for an int16 with no data. That is a project
-// rule, not a datasheet one. 0x7FFF would mean 327.67 %RH, 163.8 C or an
-// index of 3276.7, all outside what the sensor can report, so no reading is
-// lost. 0xFFFF as T would be -0.005 C, which datasheet 6.1.5 names unknown.
+// order (PM1, PM2.5, PM4, PM10, RH, T, VOC, NOx) for provenance. A field is
+// empty when the member does not measure it, or when the word is one of the
+// unknown words of Sen5x::kMeasuredFormat.
 struct Sen5xValues {
   std::array<std::uint16_t, 8> raw{};
   std::optional<float> pm1_ug_m3;
@@ -189,7 +276,7 @@ struct Sen5xValues {
 };
 
 // Measured PM values, 0x0413, PM note. Mass and number concentrations and the
-// typical particle size, every word uint16 with 0xFFFF for unknown.
+// typical particle size, see Sen5x::kPmFormat.
 struct Sen5xPmValues {
   std::array<std::uint16_t, 10> raw{};
   std::optional<float> pm1_ug_m3;
@@ -205,10 +292,8 @@ struct Sen5xPmValues {
 };
 
 // Measured raw values, 0x03D2, raw note. The raw note gives no
-// specification for these at module level. With no data, the uint16 words
-// read 0xFFFF and the int16 words 0x7FFF. Raw NOx also reads 0xFFFF for the
-// first 10 to 11 s after power-on or reset. The raw note gives no unit for
-// the VOC and NOx words.
+// specification for these at module level and no unit for the VOC and NOx
+// words. See Sen5x::kRawFormat for the unknown words.
 struct Sen5xRawValues {
   std::array<std::uint16_t, 4> raw{};
   std::optional<float> relative_humidity_percent; // SEN54, SEN55
@@ -278,24 +363,40 @@ struct Sen5xText {
   }
 };
 
-// What identify() learns. Datasheet 6.1.16 gives one firmware version byte,
-// the second byte is reserved.
-struct Sen5xIdentity {
-  Sen5xVariant variant{};
-  Sen5xText serial;
-  std::uint8_t firmware_version = 0;
+// The firmware version word, 0xD100. Datasheet 6.1.16 names byte 0 the
+// firmware version and byte 1 reserved. The Sensirion driver reads byte 1 as
+// the minor version, so it is kept here under that name.
+struct Sen5xVersion {
+  std::uint8_t major = 0;
+  std::uint8_t minor = 0;
 };
 
-// The member a product name names, empty for any other text. An exact
-// match, datasheet 6.1.14.
+// What identify() learns. `variant` is empty for a SEN5x name no source
+// publishes, and `product_name` keeps the text for the log.
+struct Sen5xIdentity {
+  std::optional<Sen5xVariant> variant;
+  Sen5xText product_name;
+  Sen5xText serial;
+  Sen5xVersion firmware;
+};
+
+// The member a product name names, empty for any other text. An exact match
+// on a published name, datasheet 6.1.14.
 [[nodiscard]] constexpr std::optional<Sen5xVariant>
 sen5x_variant_from_name(std::string_view name) noexcept {
-  for (const auto variant :
-       {Sen5xVariant::Sen50, Sen5xVariant::Sen54, Sen5xVariant::Sen55}) {
-    if (name == sen5x_variant_name(variant))
-      return variant;
+  for (const auto &descriptor : kSen5xDescriptors) {
+    if (name == descriptor.product_name)
+      return descriptor.variant;
   }
   return std::nullopt;
+}
+
+// True for a name of the form datasheet 6.1.14 gives, "SEN5x", read as
+// "SEN5" and one digit. That form is a project reading of the datasheet.
+[[nodiscard]] constexpr bool
+sen5x_is_family_name(std::string_view name) noexcept {
+  return name.size() == 5 && name.starts_with("SEN5") && name[4] >= '0' &&
+         name[4] <= '9';
 }
 
 class Sen5x {
@@ -338,36 +439,123 @@ public:
   // or reset. This is the upper end.
   static constexpr std::uint32_t kNoxRawStartS = 11;
 
-  // Datasheet table 12. 6.1.5 asks for 20 ms between Read Measured Values and
-  // the read header. The raw note gives no read delay for 0x03D2. The driver
-  // waits the 20 ms table 12 gives every read command, a project choice. The
-  // PM note gives 20 ms for 0x0413.
-  static constexpr Sen5xCommand kStartMeasurement{0x0021, 50};
-  static constexpr Sen5xCommand kStartRhtGasOnlyMeasurement{0x0037, 50};
-  static constexpr Sen5xCommand kStopMeasurement{0x0104, 200};
-  static constexpr Sen5xCommand kReadDataReady{0x0202, 20};
-  static constexpr Sen5xCommand kReadMeasuredValues{0x03C4, 20};
-  static constexpr Sen5xCommand kReadMeasuredRawValues{0x03D2, 20};
-  static constexpr Sen5xCommand kReadMeasuredPmValues{0x0413, 20};
-  static constexpr Sen5xCommand kStartFanCleaning{0x5607, 20};
-  static constexpr Sen5xCommand kReadAutoCleaningInterval{0x8004, 20};
-  static constexpr Sen5xCommand kWriteAutoCleaningInterval{0x8004, 20};
-  static constexpr Sen5xCommand kReadProductName{0xD014, 20};
-  static constexpr Sen5xCommand kReadSerialNumber{0xD033, 20};
-  static constexpr Sen5xCommand kReadFirmwareVersion{0xD100, 20};
-  static constexpr Sen5xCommand kReadDeviceStatus{0xD206, 20};
-  static constexpr Sen5xCommand kClearDeviceStatus{0xD210, 20};
-  static constexpr Sen5xCommand kDeviceReset{0xD304, 100};
+  // Datasheet table 12 for the ids and times. 6.1.5 asks for 20 ms between
+  // Read Measured Values and the read header. The PM note gives 20 ms for
+  // 0x0413. The raw note gives no delay for 0x03D2, the Sensirion driver
+  // waits 20 ms. 0xD014, 0xD033 and 0xD304 wait the longer Sensirion driver
+  // times, see the top of this file. Only 0x0037 is limited to some members,
+  // figure 5 and the Sensirion driver.
+  static constexpr Sen5xCommand kStartMeasurement{
+      .id = 0x0021, .execution_ms = 50, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kStartRhtGasOnlyMeasurement{
+      .id = 0x0037, .execution_ms = 50, .members = kSen5xGasMembers};
+  static constexpr Sen5xCommand kStopMeasurement{
+      .id = 0x0104, .execution_ms = 200, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadDataReady{
+      .id = 0x0202, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadMeasuredValues{
+      .id = 0x03C4, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadMeasuredRawValues{
+      .id = 0x03D2, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadMeasuredPmValues{
+      .id = 0x0413, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kStartFanCleaning{
+      .id = 0x5607, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadAutoCleaningInterval{
+      .id = 0x8004, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kWriteAutoCleaningInterval{
+      .id = 0x8004, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadProductName{
+      .id = 0xD014, .execution_ms = 50, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadSerialNumber{
+      .id = 0xD033, .execution_ms = 50, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadFirmwareVersion{
+      .id = 0xD100, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kReadDeviceStatus{
+      .id = 0xD206, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kClearDeviceStatus{
+      .id = 0xD210, .execution_ms = 20, .members = kSen5xAllMembers};
+  static constexpr Sen5xCommand kDeviceReset{
+      .id = 0xD304, .execution_ms = 200, .members = kSen5xAllMembers};
 
   static constexpr std::uint16_t kUnknownU16 = 0xFFFF;
   static constexpr std::uint16_t kUnknownI16 = 0x7FFF;
 
-  explicit constexpr Sen5x(const Sen5xIo &io) noexcept : io_(io) {}
+  // 0x03C4 in reply order, datasheet 6.1.5 for sign and scale. PM words are
+  // uint16 / 10 and read 0xFFFF when unknown and in RHT/Gas-Only Measurement
+  // Mode (6.1.5). RH is int16 / 100, T int16 / 200, VOC and NOx int16 / 10.
+  // For those four the datasheet names 0xFFFF unknown and the Sensirion
+  // driver 0x7FFF, also for NOx in the first 10 to 11 s after power-on, so
+  // both count as unknown.
+  static constexpr Sen5xWordFormat kPmMass{
+      .is_signed = false, .scale = 10.0f, .unknown = {kUnknownU16, kUnknownU16}};
+  static constexpr std::array<Sen5xWordFormat, 8> kMeasuredFormat{{
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      {.is_signed = true, .scale = 100.0f, .unknown = {kUnknownI16, 0xFFFF}},
+      {.is_signed = true, .scale = 200.0f, .unknown = {kUnknownI16, 0xFFFF}},
+      {.is_signed = true, .scale = 10.0f, .unknown = {kUnknownI16, 0xFFFF}},
+      {.is_signed = true, .scale = 10.0f, .unknown = {kUnknownI16, 0xFFFF}},
+  }};
+
+  // 0x0413 in reply order, PM note. Every word uint16 with 0xFFFF unknown.
+  // Mass and number / 10, typical particle size / 1000 in um.
+  static constexpr std::array<Sen5xWordFormat, 10> kPmFormat{{
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      kPmMass,
+      {.is_signed = false,
+       .scale = 1000.0f,
+       .unknown = {kUnknownU16, kUnknownU16}},
+  }};
+
+  // 0x03D2 in reply order, raw note. RH int16 / 100 and T int16 / 200 with
+  // 0x7FFF unknown, VOC and NOx uint16 unscaled with 0xFFFF unknown. Raw NOx
+  // also reads 0xFFFF for the first 10 to 11 s after power-on or reset. The
+  // raw note and the Sensirion driver agree here, so 0xFFFF as raw T is a
+  // reading, -0.005 C.
+  static constexpr std::array<Sen5xWordFormat, 4> kRawFormat{{
+      {.is_signed = true, .scale = 100.0f, .unknown = {kUnknownI16, kUnknownI16}},
+      {.is_signed = true, .scale = 200.0f, .unknown = {kUnknownI16, kUnknownI16}},
+      {.is_signed = false, .scale = 1.0f, .unknown = {kUnknownU16, kUnknownU16}},
+      {.is_signed = false, .scale = 1.0f, .unknown = {kUnknownU16, kUnknownU16}},
+  }};
+
+  // `member` comes from identify() or identify_sensirion_0x69(). Leave it
+  // empty when the member is not known yet, and identify() fills it. A value
+  // outside the enum counts as empty.
+  explicit constexpr Sen5x(
+      const Sen5xIo &io,
+      std::optional<Sen5xVariant> member = std::nullopt) noexcept
+      : io_(io), member_(member && sen5x_descriptor(*member)
+                             ? member
+                             : std::optional<Sen5xVariant>{}) {}
+
+  // The member the driver gates commands for, empty when unknown.
+  [[nodiscard]] constexpr std::optional<Sen5xVariant> member() const noexcept {
+    return member_;
+  }
+
+  // True when the driver would send `command` to this member.
+  [[nodiscard]] constexpr bool supports(Sen5xCommand command) const noexcept {
+    return sen5x_supports(command, member_);
+  }
 
   // Reads only, three transactions, no configuration touched. Product name
   // (0xD014) gives the member, then the serial number (0xD033) and the
-  // firmware version (0xD100). A clean name that is not SEN50, SEN54 or
-  // SEN55 is UnknownProduct, and nothing more is read.
+  // firmware version (0xD100). A clean published name gives its member. A
+  // clean name of the SEN5x form that no source publishes gives the family
+  // with an empty variant. Any other clean name is UnknownProduct, and
+  // nothing more is read. On success the driver gates commands for the
+  // member found.
   //
   // The SPS30 shares address 0x69. Neither datasheet says how one reacts to
   // a command id only the other knows. 0xD014 is not in the SPS30 table 8,
@@ -383,7 +571,7 @@ public:
     if (!name)
       return std::unexpected(name.error());
     const auto variant = sen5x_variant_from_name(name->view());
-    if (!variant)
+    if (!variant && !sen5x_is_family_name(name->view()))
       return std::unexpected(Sen5xError::UnknownProduct);
     const auto serial = serial_number();
     if (!serial)
@@ -391,8 +579,11 @@ public:
     const auto firmware = firmware_version();
     if (!firmware)
       return std::unexpected(firmware.error());
-    return Sen5xIdentity{
-        .variant = *variant, .serial = *serial, .firmware_version = *firmware};
+    member_ = variant;
+    return Sen5xIdentity{.variant = variant,
+                         .product_name = *name,
+                         .serial = *serial,
+                         .firmware = *firmware};
   }
 
   // Idle mode to Measurement-Mode, datasheet 6.1.1. With firmware 2 or
@@ -401,9 +592,10 @@ public:
     return send(kStartMeasurement);
   }
 
-  // SEN54 and SEN55 only, datasheet 6.1.2 and figure 5. Fan and laser stay
-  // off and the PM words read 0xFFFF. From Measurement-Mode it needs
-  // firmware 2 or newer, from idle any firmware.
+  // SEN54 and SEN55 only, datasheet 6.1.2 and figure 5. NotSupported on any
+  // other member and on an unknown one. Fan and laser stay off and the PM
+  // words read 0xFFFF. From Measurement-Mode it needs firmware 2 or newer,
+  // from idle any firmware.
   [[nodiscard]] std::expected<void, Sen5xError>
   start_rht_gas_only_measurement() noexcept {
     return send(kStartRhtGasOnlyMeasurement);
@@ -423,14 +615,14 @@ public:
     return ((*words)[0] & 0x00FFu) != 0;
   }
 
-  // The latest measured values, datasheet 6.1.5. `variant` comes from
-  // identify(), and the fields that member does not measure stay empty.
+  // The latest measured values, datasheet 6.1.5. The fields the member does
+  // not measure stay empty, and an unknown member fills PM only.
   [[nodiscard]] std::expected<Sen5xValues, Sen5xError>
-  read_measured_values(Sen5xVariant variant) noexcept {
+  read_measured_values() noexcept {
     const auto words = read_words<8>(kReadMeasuredValues);
     if (!words)
       return std::unexpected(words.error());
-    return decode_measured_values(*words, variant);
+    return decode_measured_values(*words, member_);
   }
 
   // Mass and number concentrations and typical particle size, PM note.
@@ -443,13 +635,15 @@ public:
     return decode_pm_values(*words);
   }
 
-  // Raw RH, T, VOC and NOx signals, raw note.
+  // Raw RH, T, VOC and NOx signals, raw note. The Sensirion driver lists
+  // the command for every member. The fields the member does not measure
+  // stay empty.
   [[nodiscard]] std::expected<Sen5xRawValues, Sen5xError>
-  read_raw_values(Sen5xVariant variant) noexcept {
+  read_raw_values() noexcept {
     const auto words = read_words<4>(kReadMeasuredRawValues);
     if (!words)
       return std::unexpected(words.error());
-    return decode_raw_values(*words, variant);
+    return decode_raw_values(*words, member_);
   }
 
   // Measurement-Mode only, datasheet 6.1.12. The fan runs at full speed for
@@ -478,7 +672,7 @@ public:
   }
 
   // "SEN50", "SEN54" or "SEN55", up to 32 characters with the NUL,
-  // datasheet 6.1.14.
+  // datasheet 6.1.14. It does not change the member, identify() does.
   [[nodiscard]] std::expected<Sen5xText, Sen5xError> product_name() noexcept {
     return read_text(kReadProductName);
   }
@@ -488,13 +682,14 @@ public:
     return read_text(kReadSerialNumber);
   }
 
-  // Byte 0 of the reply, datasheet 6.1.16. Byte 1 is reserved.
-  [[nodiscard]] std::expected<std::uint8_t, Sen5xError>
+  // The first word of the reply, datasheet 6.1.16, see Sen5xVersion.
+  [[nodiscard]] std::expected<Sen5xVersion, Sen5xError>
   firmware_version() noexcept {
     const auto words = read_words<1>(kReadFirmwareVersion);
     if (!words)
       return std::unexpected(words.error());
-    return static_cast<std::uint8_t>((*words)[0] >> 8);
+    return Sen5xVersion{.major = static_cast<std::uint8_t>((*words)[0] >> 8),
+                        .minor = static_cast<std::uint8_t>((*words)[0])};
   }
 
   // Datasheet 6.1.17 and 5.4.
@@ -561,68 +756,70 @@ public:
     return words;
   }
 
-  // Datasheet 6.1.5. PM words are uint16 / 10, RH int16 / 100, T int16 /
-  // 200, VOC and NOx int16 / 10.
+  // Datasheet 6.1.5 with kMeasuredFormat. `member` empty means unknown.
   [[nodiscard]] static constexpr Sen5xValues
   decode_measured_values(const std::array<std::uint16_t, 8> &words,
-                         Sen5xVariant variant) noexcept {
-    const auto can = sen5x_capabilities(variant);
+                         std::optional<Sen5xVariant> member) noexcept {
+    const auto can = sen5x_capabilities(member);
+    const auto field = [&](std::size_t i, bool has) -> std::optional<float> {
+      return has ? sen5x_scaled(words[i], kMeasuredFormat[i]) : std::nullopt;
+    };
     return Sen5xValues{
         .raw = words,
-        .pm1_ug_m3 = can.pm_mass ? scaled_u16(words[0], 10.0f) : std::nullopt,
-        .pm25_ug_m3 = can.pm_mass ? scaled_u16(words[1], 10.0f) : std::nullopt,
-        .pm4_ug_m3 = can.pm_mass ? scaled_u16(words[2], 10.0f) : std::nullopt,
-        .pm10_ug_m3 = can.pm_mass ? scaled_u16(words[3], 10.0f) : std::nullopt,
-        .relative_humidity_percent =
-            can.relative_humidity ? measured_i16(words[4], 100.0f)
-                                  : std::nullopt,
-        .temperature_c =
-            can.temperature ? measured_i16(words[5], 200.0f) : std::nullopt,
-        .voc_index =
-            can.voc_index ? measured_i16(words[6], 10.0f) : std::nullopt,
-        .nox_index =
-            can.nox_index ? measured_i16(words[7], 10.0f) : std::nullopt,
+        .pm1_ug_m3 = field(0, can.pm_mass),
+        .pm25_ug_m3 = field(1, can.pm_mass),
+        .pm4_ug_m3 = field(2, can.pm_mass),
+        .pm10_ug_m3 = field(3, can.pm_mass),
+        .relative_humidity_percent = field(4, can.relative_humidity),
+        .temperature_c = field(5, can.temperature),
+        .voc_index = field(6, can.voc_index),
+        .nox_index = field(7, can.nox_index),
     };
   }
 
-  // PM note. Mass and number words are uint16 / 10, the typical particle
-  // size uint16 / 1000 in um. Every member measures PM.
+  // PM note with kPmFormat. Every member measures PM.
   [[nodiscard]] static constexpr Sen5xPmValues
   decode_pm_values(const std::array<std::uint16_t, 10> &words) noexcept {
+    const auto field = [&](std::size_t i) {
+      return sen5x_scaled(words[i], kPmFormat[i]);
+    };
     return Sen5xPmValues{
         .raw = words,
-        .pm1_ug_m3 = scaled_u16(words[0], 10.0f),
-        .pm25_ug_m3 = scaled_u16(words[1], 10.0f),
-        .pm4_ug_m3 = scaled_u16(words[2], 10.0f),
-        .pm10_ug_m3 = scaled_u16(words[3], 10.0f),
-        .pm0p5_per_cm3 = scaled_u16(words[4], 10.0f),
-        .pm1_per_cm3 = scaled_u16(words[5], 10.0f),
-        .pm2p5_per_cm3 = scaled_u16(words[6], 10.0f),
-        .pm4_per_cm3 = scaled_u16(words[7], 10.0f),
-        .pm10_per_cm3 = scaled_u16(words[8], 10.0f),
-        .typical_particle_size_um = scaled_u16(words[9], 1000.0f),
+        .pm1_ug_m3 = field(0),
+        .pm25_ug_m3 = field(1),
+        .pm4_ug_m3 = field(2),
+        .pm10_ug_m3 = field(3),
+        .pm0p5_per_cm3 = field(4),
+        .pm1_per_cm3 = field(5),
+        .pm2p5_per_cm3 = field(6),
+        .pm4_per_cm3 = field(7),
+        .pm10_per_cm3 = field(8),
+        .typical_particle_size_um = field(9),
     };
   }
 
-  // Raw note. RH int16 / 100, T int16 / 200, VOC and NOx uint16 unscaled.
-  // Here only the raw note sentinels apply, 0x7FFF for int16 and 0xFFFF for
-  // uint16.
+  // Raw note with kRawFormat. `member` empty means unknown.
   [[nodiscard]] static constexpr Sen5xRawValues
   decode_raw_values(const std::array<std::uint16_t, 4> &words,
-                    Sen5xVariant variant) noexcept {
-    const auto can = sen5x_capabilities(variant);
+                    std::optional<Sen5xVariant> member) noexcept {
+    const auto can = sen5x_capabilities(member);
+    const auto ticks = [&](std::size_t i,
+                           bool has) -> std::optional<std::uint16_t> {
+      if (!has || words[i] == kRawFormat[i].unknown[0] ||
+          words[i] == kRawFormat[i].unknown[1])
+        return std::nullopt;
+      return words[i];
+    };
     return Sen5xRawValues{
         .raw = words,
         .relative_humidity_percent =
-            can.relative_humidity ? raw_i16(words[0], 100.0f) : std::nullopt,
+            can.relative_humidity ? sen5x_scaled(words[0], kRawFormat[0])
+                                  : std::nullopt,
         .temperature_c =
-            can.temperature ? raw_i16(words[1], 200.0f) : std::nullopt,
-        .voc_raw = can.voc_index && words[2] != kUnknownU16
-                       ? std::optional<std::uint16_t>(words[2])
-                       : std::nullopt,
-        .nox_raw = can.nox_index && words[3] != kUnknownU16
-                       ? std::optional<std::uint16_t>(words[3])
-                       : std::nullopt,
+            can.temperature ? sen5x_scaled(words[1], kRawFormat[1])
+                            : std::nullopt,
+        .voc_raw = ticks(2, can.voc_index),
+        .nox_raw = ticks(3, can.nox_index),
     };
   }
 
@@ -653,40 +850,26 @@ private:
     return (static_cast<std::uint32_t>(words[0]) << 16) | words[1];
   }
 
-  [[nodiscard]] static constexpr std::optional<float>
-  scaled_u16(std::uint16_t word, float scale) noexcept {
-    if (word == kUnknownU16)
-      return std::nullopt;
-    return static_cast<float>(word) / scale;
-  }
-
-  // 0x03C4 int16 words. 0xFFFF from datasheet 6.1.5, 0x7FFF as a project
-  // rule, see Sen5xValues.
-  [[nodiscard]] static constexpr std::optional<float>
-  measured_i16(std::uint16_t word, float scale) noexcept {
-    if (word == kUnknownU16 || word == kUnknownI16)
-      return std::nullopt;
-    return static_cast<float>(std::bit_cast<std::int16_t>(word)) / scale;
-  }
-
-  // 0x03D2 int16 words, 0x7FFF only, raw note.
-  [[nodiscard]] static constexpr std::optional<float>
-  raw_i16(std::uint16_t word, float scale) noexcept {
-    if (word == kUnknownI16)
-      return std::nullopt;
-    return static_cast<float>(std::bit_cast<std::int16_t>(word)) / scale;
-  }
-
   [[nodiscard]] constexpr bool io_ready() const noexcept {
     return io_.write != nullptr && io_.read != nullptr &&
            io_.delay_ms != nullptr;
   }
 
+  // Nothing reaches the bus for a command the member does not list.
+  [[nodiscard]] std::expected<void, Sen5xError>
+  check(Sen5xCommand command) const noexcept {
+    if (!io_ready())
+      return std::unexpected(Sen5xError::IoUnset);
+    if (!supports(command))
+      return std::unexpected(Sen5xError::NotSupported);
+    return {};
+  }
+
   // Writes the command and waits its execution time.
   [[nodiscard]] std::expected<void, Sen5xError>
   send(Sen5xCommand command) noexcept {
-    if (!io_ready())
-      return std::unexpected(Sen5xError::IoUnset);
+    if (const auto ok = check(command); !ok)
+      return ok;
     const std::array<std::uint8_t, 2> bytes{
         static_cast<std::uint8_t>(command.id >> 8),
         static_cast<std::uint8_t>(command.id & 0xFFu)};
@@ -701,8 +884,8 @@ private:
   [[nodiscard]] std::expected<void, Sen5xError>
   send_words(Sen5xCommand command,
              const std::array<std::uint16_t, N> &words) noexcept {
-    if (!io_ready())
-      return std::unexpected(Sen5xError::IoUnset);
+    if (const auto ok = check(command); !ok)
+      return ok;
     if (!io_.write(io_.context, kAddress, encode_write(command.id, words)))
       return std::unexpected(Sen5xError::WriteNack);
     io_.delay_ms(io_.context, command.execution_ms);
@@ -730,6 +913,7 @@ private:
   }
 
   Sen5xIo io_;
+  std::optional<Sen5xVariant> member_;
 };
 
 } // namespace embedded_sensor_codecs
