@@ -7,7 +7,7 @@
 // cannot name itself.
 //
 //   0x44, 0x45  SHT3x (both) or SHT4x (A and B parts)
-//   0x46        SHT4x (C parts) only
+//   0x46        SHT4x (C parts), the only climate family there
 //   0x40        SHT2x, HTU21D, Si7013, Si7020, Si7021 or HDC1080
 //   0x38        AHT10, AHT20, AHT21. No helper, aht2x.h says why.
 //
@@ -16,7 +16,8 @@
 // else sits at that address. The library cannot know, so the board keeps
 // its own list of reserved addresses and skips them. Examples of other parts
 // at these addresses are a TI INA219 power monitor at any of 0x40 to 0x4F
-// (SBOS448G table 1) and the ES7210 audio codec at 0x40 on one board.
+// (SBOS448G table 1), the ES7210 audio codec at 0x40 on one board, and a
+// Bosch BMP581 or BMP585 pressure sensor at 0x46 (bmp5xx.h).
 // What each transaction does to the documented neighbours is written at each
 // helper.
 //
@@ -158,7 +159,19 @@ identify_0x45(const ClimateIo &io) noexcept {
   return climate_identify_detail::sht_pair(io, 0x45);
 }
 
-// Only the SHT4x C parts use 0x46 (SHT4x datasheet 7.3 table 12).
+// Only the SHT4x C parts use 0x46 among the climate families (SHT4x
+// datasheet 7.3 tables 11 and 12). A Bosch BMP581 or BMP585 with SDO low
+// uses 0x46 too (BMP581 5.6, BMP585 5.6). Sht4x::identify() writes 0x89,
+// which reaches a BMP58x as register pointer 0x09, because it ignores the
+// MSB of a register address (BMP581 5.6.1, BMP585 5.6.1). 0x09 is an
+// unlisted register between REV_ID 0x02 and CHIP_STATUS 0x11, and a lone
+// address byte writes nothing. The 6-byte read that follows returns
+// registers 0x09 to 0x0E (address increment, BMP581 5.4), which are
+// unlisted and have no documented read side effect. A reply must pass
+// every CRC and read the same twice, so the SHT4x checks should reject
+// those bytes and give Unrecognized. Never run this on a board that may
+// carry a BMP5xx at 0x46. bosch_identify.h says what the BMP5xx probe does
+// to an SHT4x here.
 [[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
 identify_0x46(const ClimateIo &io) noexcept {
   if (!climate_io_ready(io))

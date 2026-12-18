@@ -4,7 +4,7 @@
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://isocpp.org/)
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-6.1.1%20on%20ESP32--S3-red.svg)](https://docs.espressif.com/projects/esp-idf/)
 
-Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x and SPS30 I2C words, drive the LTR-553 light sensor and the MAX17048 fuel gauge over callbacks you pass in, and map OpenSensor sensor module columns at build time, with board renames. They also measure with the I2C temperature and humidity sensors Sensirion SHT4x, SHT3x and SHT2x, TE HTU21D, Silicon Labs Si7013, Si7020 and Si7021, TI HDC1080 and Aosong AHT10, AHT20 and AHT21, and tell apart the ones that share an address. Setup and command calls that can fail return `std::expected`. The LTR-553 and MAX17048 `read()` calls return a reading with validity flags, and the PMS parser returns `std::optional`. Nothing throws, allocates or owns a bus.
+Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x and SPS30 I2C words, drive the LTR-553 light sensor, the MAX17048 fuel gauge and the Bosch BMP280, BME280, BME680, BME688, BMP388, BMP390, BMP581 and BMP585 over callbacks you pass in, and map OpenSensor sensor module columns at build time, with board renames. They also measure with the I2C temperature and humidity sensors Sensirion SHT4x, SHT3x and SHT2x, TE HTU21D, Silicon Labs Si7013, Si7020 and Si7021, TI HDC1080 and Aosong AHT10, AHT20 and AHT21, and tell apart the ones that share an address. Setup and command calls that can fail return `std::expected`. The LTR-553 and MAX17048 `read()` calls return a reading with validity flags, and the PMS parser returns `std::optional`. Nothing throws, allocates or owns a bus.
 
 Built and maintained by **[Walkthru.Earth](https://walkthru.earth)** for the [OpenSensor](https://github.com/walkthru-earth/opensensor-space-firmware) environmental sensors, where this code ran first.
 
@@ -54,6 +54,12 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `climate_identify.h` | Shared addresses 0x40, 0x44, 0x45, 0x46 | `identify_0x40()`, `identify_0x44()`, `identify_0x45()` and `identify_0x46()`, which name the family at an address with read-only commands |
 | `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
+| `bosch_common.h` | Bosch Sensortec sensors | `BoschIo`, the read and write callbacks shared by the Bosch headers, and checked 64-bit arithmetic for the integer formulas |
+| `bme280.h` | Bosch BMP280, BME280 | Chip id, trim words, the datasheet integer compensation of temperature, pressure and humidity, typed oversampling, filter and standby, forced and normal mode, typical and maximum measurement time |
+| `bme68x.h` | Bosch BME680, BME688 | Chip id and variant id, trim words, the integer compensation of temperature, pressure and humidity, gas resistance in ohms with the formula of each part, heater temperature and duration codes, forced mode. No BSEC and no IAQ index |
+| `bmp3xx.h` | Bosch BMP388, BMP390 | Chip id and the BMP390 revision id, trim words, the datasheet float compensation, typed oversampling, output data rate and filter, forced and normal mode, typical conversion time per part |
+| `bmp5xx.h` | Bosch BMP581, BMP585 | Chip id confirmed by the revision id, the power-up check, on-chip compensated temperature and pressure, typed oversampling, output data rate and separate filters whose output the data registers return, standby first mode changes, conversion times and the table of allowed rates |
+| `bosch_identify.h` | Bosch at 0x46, 0x47, 0x76 and 0x77 | `identify_bosch()` names the family and variant from register reads, and returns `Ambiguous` instead of a guess when two id registers both name a part. Each read writes its register number first, see the address notes below |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
 | `version.h` | | Release number and the C++23 check |
 
@@ -397,6 +403,39 @@ void find_climate_sensor() {
 
 A part names only its family. SHT40, SHT41, SHT43 and SHT45 answer alike, as do SHT30, SHT31 and SHT35, the SHT2x parts and the HTU21D, and the HDC1080 and HDC1050. The Si70xx parts name themselves in their electronic id. The AHT10, AHT20 and AHT21 have no id at all, so `Aht2x::identify()` returns `NotIdentifiable` when something answers 0x38. A scan cannot find an AHT by itself, so the board must declare it explicitly with its variant. A register-addressed part at 0x40, such as an ES7210 audio codec, would take the first write of `identify_0x40()` as a write to its register 0xFC.
 
+### A Bosch sensor over your I2C
+
+The Bosch headers take one `BoschIo` with a register read and an optional register write. A read must fail on a NACK and on a short read.
+
+```cpp
+#include <embedded_sensor_codecs/bosch_identify.h>
+
+const esc::BoschIo bosch{.context = my_bus, .read = reg_read, .write = reg_write};
+
+void sample_bme280() {
+  const auto found = esc::identify_bosch(bosch, 0x76);
+  if (!found.identity || found.identity->family != esc::BoschFamily::Bme280) return;
+  const auto variant = found.identity->variant == esc::BoschVariant::Bme280
+                           ? esc::Bme280Variant::Bme280 : esc::Bme280Variant::Bmp280;
+  const esc::Bme280 sensor{bosch, {.variant = variant, .address = 0x76, .chip_id = found.identity->chip_id}};
+  const auto calibration = sensor.read_calibration();
+  if (!calibration) return;
+  const esc::Bme280Config config{};
+  if (!sensor.configure(config, esc::Bme280Mode::Forced)) return;
+  // Wait esc::Bme280::measurement_time(variant, config).max_us, then read.
+  const auto values = sensor.read(*calibration);
+  if (values && values->temperature_c) std::printf("%.2f C\n", *values->temperature_c);
+}
+```
+
+At 0x76 and 0x77 `identify_bosch()` reads 0xD0 and then 0x00, because the BMx280 and BME68x keep their id at 0xD0 and the BMP3xx at 0x00. When both registers name a part it returns `Ambiguous` with both bytes, and you pick the family header for your board. That rule is a project heuristic, the datasheets give none. The comment at the top of `bosch_identify.h` lists every id and the collisions.
+
+No Bosch part takes a setting from these reads, but each one writes its register number before it reads, and every device at the same address receives that byte. The Bosch notes for a scan planner follow.
+
+- A TI TCA9548A switch can sit at 0x76 or 0x77 and stores the last byte written as its channel mask (TCA9548A 7.5.2 and 7.5.4). `identify_bosch()` and `Bmp3xx::identify()` leave every channel off, so the board's selection is lost. `Bme280::identify()` and `Bme68x::identify()` leave channels 4, 6 and 7 on together. **Never probe 0x76 or 0x77 where the board may have a TCA9548A or a compatible switch there, unless the board selects its channel again afterwards.** Other switches in 0x70 to 0x77 were not surveyed.
+- Every Sensirion SHT4x with the C address option sits at 0x46 (SHT4x datasheet 7.3, table 11), for example the SHT40-CD1B of table 12, and `identify_0x46()` in `climate_identify.h` probes it there. The BMP5xx probe writes 0x01 and 0x02, which are not SHT4x commands, and its read can take the first byte of a waiting SHT4x result, which the SHT4x then deletes (SHT4x 4.1). A BMP5xx is named only when REV_ID 0x02 also reads 0x32. Both datasheets list only 0x32, so a later silicon revision gives `UnknownRevision`, and `identify_bosch()` keeps its REV_ID in `bytes.reg_02` while `Bmp5xx::identify()` drops it. A board that knows it carries a BMP581 or BMP585 there names the part from its own configuration and constructs `Bmp5xx` directly. **Never probe 0x46 with the Bosch helpers on a board that may carry an SHT4x there, and never run `identify_0x46()` on a board that may carry a BMP581 or BMP585 there.**
+- On a BME68x register 0x00 is `res_heat_val`, a factory trim. A part whose trim reads 0x50 or 0x60 gives `Ambiguous` every time. Such a board names the family and calls `Bme68x::identify()`.
+
 ### Module columns
 
 `resolve()` takes a module's `kColumns` and any table whose rows have a `name`, and gives each column's index at build time. A column missing from the table stops the build with `module_column_missing_from_board_fields` in the diagnostic.
@@ -449,9 +488,14 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Hdc1080Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Unrecognized` |
 | `Aht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `Busy`, `Uncalibrated`, `NotIdentifiable`, `NotSupported` |
 | `ClimateIdentifyError` | `IoUnset`, `NoDevice`, `Unrecognized` |
+| `Bme280Error` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress` |
+| `Bme68xError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `UnknownVariant`, `InvalidAddress`, `InvalidHeater`, `InvalidField` |
+| `Bmp3xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast` |
+| `Bmp5xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast`, `NotStandby`, `UnknownRevision` |
+| `BoschIdentifyError` | `IoUnset`, `ReadFailed`, `UnknownChipId`, `Ambiguous`, `UnknownVariant`, `InvalidAddress`, `UnknownRevision` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
-`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name`, `sht4x_error_name`, `sht3x_error_name`, `sht2x_error_name`, `hdc1080_error_name`, `aht2x_error_name`, `climate_identify_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name`, `sht4x_error_name`, `sht3x_error_name`, `sht2x_error_name`, `hdc1080_error_name`, `aht2x_error_name`, `climate_identify_error_name`, `bme280_error_name`, `bme68x_error_name`, `bmp3xx_error_name`, `bmp5xx_error_name`, `bosch_identify_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
 
 ## Migrating from the OpenSensor firmware headers
 

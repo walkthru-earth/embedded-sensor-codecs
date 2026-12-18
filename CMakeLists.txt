@@ -136,7 +136,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
                 test_ltr553 test_max17048 test_sgp4x test_sfa30 test_ens160
                 test_scd4x test_scd30 test_senseair_s8 test_mhz19 test_module
                 test_sht4x test_sht3x test_sht2x test_hdc1080 test_aht2x
-                test_climate_identify test_headers)
+                test_climate_identify test_bme280 test_bme68x test_bmp3xx
+                test_bmp5xx test_bosch_identify test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -221,6 +222,19 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "module_rename_column_not_selected")
         embedded_sensor_codecs_refused(rename_repeated_column
             "module_rename_column_repeated")
+        # A fixed extent span refuses a buffer of the wrong size. Clang
+        # prints "no viable conversion from" and GCC "cannot convert", both
+        # name the array and the span on one line. GCC may quote them with
+        # UTF-8 quotes, so the needle matches no quote character.
+        embedded_sensor_codecs_refused(bme280_short_calibration
+            "array<unsigned char, 25>.* to .*span<const")
+        embedded_sensor_codecs_refused(bme68x_short_field
+            "array<unsigned char, 16>.* to .*span<const")
+        embedded_sensor_codecs_refused(bmp3xx_short_trim
+            "array<unsigned char, 20>.* to .*span<const")
+        embedded_sensor_codecs_refused(bmp5xx_short_data
+            "array<unsigned char, 5>.* to .*span<const")
+        embedded_sensor_codecs_refused(bosch_dropped_identity "nodiscard")
         # GCC and clang both print the static_assert message after
         # "static assertion failed" on one line.
         embedded_sensor_codecs_refused(overlapping_slots
