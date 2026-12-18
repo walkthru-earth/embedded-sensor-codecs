@@ -1,0 +1,41 @@
+version: "1.0.0"
+description: "C++23 sensor codecs for ESP-IDF. Plantower PMSA003 and PMS5003T frames, Sensirion SEN6x I2C words with CRC-8 and SEN63C decode, LTR-553 and MAX17048 register drivers over borrowed bus callbacks, and the board-neutral OpenSensor module init error and column mapping. No heap, no exceptions."
+url: "https://github.com/walkthru-earth/embedded-sensor-codecs"
+repository: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"
+documentation: "https://github.com/walkthru-earth/embedded-sensor-codecs#readme"
+issues: "https://github.com/walkthru-earth/embedded-sensor-codecs/issues"
+changelog: "https://github.com/walkthru-earth/embedded-sensor-codecs/blob/main/CHANGELOG.md"
+# All code in this repository is Walkthru.Earth original code. There is no
+# third-party code, see THIRD_PARTY_NOTICES.md.
+license: "CC-BY-4.0"
+maintainers:
+  - "Walkthru.Earth <hi@walkthru.earth>"
+tags:
+  - sensors
+  - air-quality
+  - plantower
+  - sensirion
+  - i2c
+  - esp-idf
+  - cpp23
+# No targets list on purpose, as in embedded-h3-location. That is not a claim
+# of support. CI builds ESP32-S3 only, and this release has not run on a
+# board yet. Other chips are not verified and not claimed, but are not
+# blocked.
+dependencies:
+  # The public headers need C++23 std::expected, which ESP-IDF 6.1 ships.
+  idf: ">=6.1"
+files:
+  use_gitignore: true
+  exclude:
+    - "build/**"
+    - "build-*/**"
+    - ".github/**"
+    - ".clangd"
+    - "CMakePresets.json"
+    - "tests/**"
+    - "examples/**/build/**"
+    - "examples/**/managed_components/**"
+    - "examples/**/sdkconfig"
+    - "examples/**/sdkconfig.old"
+    - "examples/**/dependencies.lock"

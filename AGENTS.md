@@ -1,0 +1,120 @@
+# Agent map for embedded-sensor-codecs
+
+Bus agnostic C++23 sensor codecs for ESP-IDF and host CMake. Frame parsing,
+CRC, unit conversion, register drivers over borrowed callbacks, and the
+board-neutral part of the OpenSensor sensor module contract. The public API is
+the headers in `include/embedded_sensor_codecs/`, in
+`namespace embedded_sensor_codecs`. The CMake target is
+`walkthru_earth::embedded_sensor_codecs`, the component
+`walkthru-earth/embedded-sensor-codecs`.
+
+The first consumer is the OpenSensor firmware
+(walkthru-earth/opensensor-space-firmware). The code came from its
+`firmware/common/sensors/src/` and `firmware/common/logger/src/os_sensor_module.h`.
+
+## What belongs here
+
+- Pure codecs and drivers that borrow their bus. A driver takes a struct of
+  callbacks (`context`, `read`, optional `write`, timing) and never creates,
+  configures or locks an I2C or UART controller.
+- No ESP-IDF, FreeRTOS, board pins, tasks, logging, row or field types.
+  Those stay in the consumer. A header here must compile on the host with
+  only the C++ standard library.
+- Return raw words plus explicit validity flags or a `std::expected`. Caller
+  policy such as battery presence, warm-up length, staleness, cadence and
+  column mapping stays in the caller. Numbers are always caller arguments.
+- Cite the datasheet section for every register, command, scale and timing.
+  Mark project heuristics as such, for example the MAX17048 120% SOC limit.
+- One part, one header. A layout that differs per variant (SEN63C versus
+  SEN66) gets its own decode, never a shared one.
+
+## C++ rules
+
+- C++23 with `__cpp_lib_expected >= 202211L` (GCC 13, LLVM 17 libc++), checked
+  in `version.h`, which every public header includes. Host builds use strict
+  `-std=c++23`. Under ESP-IDF the component appends `-std=gnu++23` last,
+  because IDF 6.1 adds `gnu++26` build wide. CI checks the last `-std` flag.
+  Not C++26 yet.
+- Fallible calls return `std::expected<T, Error>`. `Error` is an error only
+  `enum class [[nodiscard]]` with no success value. Never call `.value()`, it
+  aborts under `-fno-exceptions`. Use `has_value()`, `*` or `value_or()`.
+- `[[nodiscard]]` on every error enum and on every function that returns an
+  `expected`, an `optional`, a reading or a status. Fixed extent
+  `std::span` for wire words. `std::array`, never C arrays. Constant tables
+  are `static constexpr` so they sit in flash `.rodata`.
+- No exceptions, no RTTI, no heap, no `std::format`, no iostream. The
+  `test_headers` test compiles every header with `-fno-exceptions -fno-rtti`.
+- Wire formats use explicit shifts, never `std::byteswap` or host endianness.
+- Designated initializers in declaration order.
+- Never use `__FILE__` in library code.
+
+## Tests
+
+- Every header has a fake bus host test in `tests/`, run by ctest with ASan
+  and UBSan in Debug and Release. `tests/check.h` provides `CHECK`, which also
+  runs under `NDEBUG`. Never use `assert` in a test.
+- `tests/negative/` holds sources that must not compile, each with the
+  expected diagnostic text in `CMakeLists.txt`. A new compile time guard needs
+  a negative compile.
+- A new guard needs a test that fails without it. Prove it by breaking the
+  guard once by hand before the pull request.
+
+## Reproducible builds
+
+`EMBEDDED_SENSOR_CODECS_MAP_PATHS` (on by default) adds `-ffile-prefix-map` for
+the checkout, which is public, and for the build directory, which comes last.
+CI builds `examples/basic` from two paths with
+`CONFIG_APP_REPRODUCIBLE_BUILD=y`, compares the images and greps them for the
+paths. The component manager needs the checkout folder to be named
+`embedded-sensor-codecs` for `override_path`.
+
+## Verification status
+
+Only ESP32-S3 on ESP-IDF 6.1.1 (commit
+`051e4c4eb20346e043cdd47bc388fde75ff8af63`, the firmware pin) is built in CI.
+This release has not run on a board. `idf_component.yml` has no `targets`
+list, as in embedded-h3-location. Keep the README saying plainly that this is
+not a claim of support. Do not claim C3, C6, P4 or any other chip in docs, the
+manifest or CI until a board of that chip has a dated bench record. Host tests
+do not prove hardware behavior.
+
+## Gates
+
+Run all of these before a pull request.
+
+- `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`
+- the same with the `release` preset
+- the ESP-IDF build of `examples/basic` for `esp32s3`
+
+CI runs the same jobs. Every action is pinned by full SHA with a version
+comment, and the `espressif/idf` image by digest.
+
+## Licensing
+
+All code here is Walkthru.Earth code under CC-BY-4.0. There is no
+third-party code. `THIRD_PARTY_NOTICES.md` records the origin of every file.
+Never copy vendor driver code (Sensirion, Plantower, Lite-On, Analog Devices
+or any library). Write from the datasheet. If third-party code is ever added,
+it keeps its own license and headers, gets a row in `THIRD_PARTY_NOTICES.md`
+and `NOTICE`, and `license` in `idf_component.yml` becomes an SPDX expression.
+
+## Releases
+
+1. Bump `version` in `idf_component.yml`, `project(... VERSION)` in
+   `CMakeLists.txt` and the `EMBEDDED_SENSOR_CODECS_VERSION_*` macros in
+   `include/embedded_sensor_codecs/version.h`. Configuring the host build
+   fails when they or the newest `CHANGELOG.md` heading disagree.
+2. In `CHANGELOG.md`, replace `Unreleased` in the section heading with the
+   release date as `YYYY-MM-DD`, drop the "Not tagged yet" line, and point
+   the link at the tag. Remove the HTML comment above the section.
+3. Merge to `main` through a pull request with green CI.
+4. Only the owner tags `vX.Y.Z` on that merge commit, with the same version
+   as step 1, and creates the GitHub release. Agents never tag, release or
+   push to `main`.
+
+## Writing and facts
+
+- No em dashes. In prose, no colons or semicolons. Short plain sentences.
+- Verify every fact from a primary source, such as the pinned SDK, the
+  datasheet or official docs. Never guess. List the sources in the pull
+  request and say plainly what could not be confirmed.

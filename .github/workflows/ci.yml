@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every action is pinned by full commit SHA. The container is pinned by digest
+# to ESP-IDF v6.1.1, the same IDF the OpenSensor firmware pins in
+# tools/idf-dependencies.lock. The job checks the commit below inside it.
+env:
+  IDF_EXPECTED_COMMIT: 051e4c4eb20346e043cdd47bc388fde75ff8af63
+
+jobs:
+  host-tests:
+    name: Host tests (${{ matrix.build_type }}, GCC 14, ASan + UBSan)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DBUILD_TESTING=ON
+          -DENABLE_SANITIZERS=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  esp-idf-build:
+    name: ESP-IDF v6.1.1 build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only ESP32-S3 is built. No other target is claimed.
+        target: [esp32s3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the container IDF commit
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$IDF_PATH"
+          actual="$(git -C "$IDF_PATH" rev-parse HEAD)"
+          echo "IDF_PATH HEAD $actual"
+          test "$actual" = "$IDF_EXPECTED_COMMIT"
+      - name: Build examples/basic
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd examples/basic
+          idf.py set-target ${{ matrix.target }}
+          idf.py build
+      - name: Check the dialect pin
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          db = json.load(open("examples/basic/build/compile_commands.json"))
+          entry = next(e for e in db if e["file"].endswith("src/pms_frame.cpp"))
+          stds = [a for a in entry["command"].split() if a.startswith("-std=")]
+          print("pms_frame.cpp", stds)
+          assert stds and stds[-1] == "-std=gnu++23", stds
+          PY
+
+  reproducible:
+    name: Reproducible image (two checkout paths)
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build examples/basic from two paths and compare
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          # The component manager resolves override_path by the leaf
+          # directory name, so both copies keep embedded-sensor-codecs.
+          for dir in /tmp/a /tmp/second-longer-checkout-path; do
+            mkdir -p "$dir/embedded-sensor-codecs"
+            cp -R CMakeLists.txt include src examples idf_component.yml \
+              LICENSE NOTICE "$dir/embedded-sensor-codecs/"
+            (cd "$dir/embedded-sensor-codecs/examples/basic" \
+              && idf.py set-target esp32s3 && idf.py build)
+          done
+          name=embedded_sensor_codecs_basic
+          one=/tmp/a/embedded-sensor-codecs/examples/basic/build
+          two=/tmp/second-longer-checkout-path/embedded-sensor-codecs/examples/basic/build
+          sha256sum "$one/$name.bin" "$two/$name.bin"
+          cmp "$one/$name.bin" "$two/$name.bin"
+          for file in "$one/$name.bin" "$one/$name.elf" "$two/$name.bin" "$two/$name.elf"; do
+            if grep -q -a -F -e /tmp/a/ -e /tmp/second-longer-checkout-path/ "$file"; then
+              echo "checkout path found in $file"
+              exit 1
+            fi
+          done
+          echo "identical images, no checkout path in either .bin or .elf"
