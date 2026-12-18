@@ -393,7 +393,12 @@ struct PmsCommandAnswer {
 //   between two such updates. The >5 and >10 um counts that a six-bin
 //   sensor sends in words 11 and 12 jump by tens between updates in dust.
 //   This rule, not the reference, is what keeps a six-bin sensor in dust
-//   from locking Pms5003t. The window keeps a caller that polls in passive
+//   from locking Pms5003t. How well it does depends on how much the sensor
+//   averages its counts inside, and no manual says. A six-bin sensor whose
+//   averaged >5 and >10 um counts move less than the limits in steady dust
+//   is not caught. Until a bench run with a real six-bin unit in dust
+//   confirms the rule, auto mode should not write deployed columns, and a
+//   board that knows the model pins it. The window keeps a caller that polls in passive
 //   mode only now and then from reading a real change over minutes as a
 //   step. Such a caller loses this protection, so it should pin the
 //   variant. The step memory is part of the evidence, so every wake and
@@ -472,10 +477,16 @@ struct PmsCommandAnswer {
 //   step limits and track the reference for kReferenceAgreementsToLock
 //   updates can be locked wrongly. A dry reference makes the last more
 //   likely. Pin the variant whenever the board knows the model.
-// - A real PMS5003T whose temperature or humidity jumps past the step
-//   limits three times, from a gust, a door or a breath, is ruled out until
-//   the next wake. That delays its lock, and after a lock it returns the
-//   detector to Unknown.
+// - One temperature or humidity jump past the step limits before a lock,
+//   from a gust, a door or a breath, blocks a Pms5003t lock until the next
+//   wake, because a lock needs zero contradictions. After a lock, three
+//   jumps return the detector to Unknown.
+// - Three such jumps rule Pms5003t out from the frame alone, and agreement
+//   then stops counting against the six-bin layouts. A real PMS5003T in hot
+//   dust breaks no bin rule, so it can then lock Pmsx003, and its
+//   temperature and humidity are written as the >5 and >10 um counts. A
+//   review simulation put this near 0.8 % with humidity swinging 2 % per
+//   update. Pinning is the fix.
 // - A layout with 1 or 2 contradictions blocks its own lock until the next
 //   wake or reset(), even if the contradictions came from a corrupted frame
 //   that passed the 16-bit sum.
