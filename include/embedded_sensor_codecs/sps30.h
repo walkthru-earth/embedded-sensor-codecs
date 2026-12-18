@@ -2,7 +2,7 @@
 
 // Sensirion SPS30 particulate matter sensor over I2C, header only and bus
 // agnostic. Written from the SPS30 datasheet, version 2.0 (June 2023),
-// sections 4 and 6. No Sensirion driver code is copied.
+// sections 4 and 6 and tables 1 and 2. No Sensirion driver code is copied.
 //
 // Interface (datasheet 6). Address 0x69, standard mode up to 100 kbit/s, no
 // clock stretching. The SEL pin must be pulled to GND before or when the
@@ -12,8 +12,10 @@
 // first with no CRC. Every data word is two bytes, MSB first, followed by a
 // CRC-8 (sensirion_crc.h). The controller writes the pointer, waits the
 // execution time of table 8, then reads N words of 3 bytes. Table 8 gives no
-// execution time for the read commands, and 6.1 says their data is ready as
-// soon as the pointer is set, so this driver waits 0 ms there.
+// execution time for the read commands apart from 0x8004, and 6.1 says their
+// data is ready as soon as the pointer is set, so this driver waits 0 ms
+// there. Read Auto Cleaning Interval waits the 5 ms table 8 gives for
+// firmware 1.0.
 //
 // Only the IEEE754 float output format (0x03, datasheet 4.3) is started and
 // decoded. The unsigned 16-bit format needs firmware 2.0 and has another
@@ -251,14 +253,17 @@ public:
   // the datasheet allows, the wake-up command twice in succession. The
   // sensor ignores the first one apart from turning its interface on, and
   // its interface is off then, so the first write may NACK and its result is
-  // ignored on purpose. The second follows at once, well inside
-  // kWakeWindowMs, and must be acknowledged. Your write callback must return
-  // within that window.
+  // ignored on purpose. If the sensor was already awake, the first write is
+  // a real command. The datasheet does not say whether the sensor ACKs while
+  // it executes one, so the driver waits the 5 ms execution time before the
+  // second write. That stays well inside kWakeWindowMs. The second write
+  // must be acknowledged. Your write callback must return within that window.
   [[nodiscard]] std::expected<void, Sps30Error> wake_up() noexcept {
     if (!io_ready())
       return std::unexpected(Sps30Error::IoUnset);
     const auto bytes = encode_pointer(kWakeUp.id);
     static_cast<void>(io_.write(io_.context, kAddress, bytes));
+    wait(kWakeUp);
     return send(kWakeUp);
   }
 
@@ -432,19 +437,19 @@ private:
                 "the SPS30 float format is IEEE754 binary32");
 
   // A big-endian 32-bit value from two words, most significant word first.
-  static constexpr std::uint32_t
+  [[nodiscard]] static constexpr std::uint32_t
   join(const std::array<std::uint16_t, 2> &words) noexcept {
     return (static_cast<std::uint32_t>(words[0]) << 16) | words[1];
   }
 
   // Empty for NaN and the infinities, whose exponent bits are all ones.
-  static constexpr std::optional<float> finite(std::uint32_t bits) noexcept {
+  [[nodiscard]] static constexpr std::optional<float> finite(std::uint32_t bits) noexcept {
     if (((bits >> 23) & 0xFFu) == 0xFFu)
       return std::nullopt;
     return std::bit_cast<float>(bits);
   }
 
-  constexpr bool io_ready() const noexcept {
+  [[nodiscard]] constexpr bool io_ready() const noexcept {
     return io_.write != nullptr && io_.read != nullptr &&
            io_.delay_ms != nullptr;
   }
@@ -455,7 +460,8 @@ private:
   }
 
   // Writes the pointer and waits its execution time.
-  std::expected<void, Sps30Error> send(Sps30Command command) noexcept {
+  [[nodiscard]] std::expected<void, Sps30Error>
+  send(Sps30Command command) noexcept {
     if (!io_ready())
       return std::unexpected(Sps30Error::IoUnset);
     if (!io_.write(io_.context, kAddress, encode_pointer(command.id)))
@@ -466,7 +472,7 @@ private:
 
   // Writes the pointer with N data words and waits its execution time.
   template <std::size_t N>
-  std::expected<void, Sps30Error>
+  [[nodiscard]] std::expected<void, Sps30Error>
   send_words(Sps30Command command,
              const std::array<std::uint16_t, N> &words) noexcept {
     if (!io_ready())
@@ -479,7 +485,7 @@ private:
 
   // Writes the pointer, waits its execution time, reads N words.
   template <std::size_t N>
-  std::expected<std::array<std::uint16_t, N>, Sps30Error>
+  [[nodiscard]] std::expected<std::array<std::uint16_t, N>, Sps30Error>
   read_words(Sps30Command command) noexcept {
     if (const auto sent = send(command); !sent)
       return std::unexpected(sent.error());

@@ -112,7 +112,9 @@ struct FakeBus {
   int corrupt_byte = -1; // flips one byte of the next reply
   bool asleep = false;   // NACKs one write, then wakes, as in 6.3.6
 
-  Sps30Io io() { return {this, write, read, delay}; }
+  Sps30Io io() {
+    return {.context = this, .write = write, .read = read, .delay_ms = delay};
+  }
 
   void reply(std::span<const std::uint16_t> words) {
     std::vector<std::uint8_t> bytes;
@@ -277,8 +279,9 @@ void sleep_and_wake() {
   CHECK(sensor.wake_up().has_value());
   CHECK((bus.commands == std::vector<std::uint16_t>{0x1001, 0x1103, 0x1103}));
   CHECK((bus.writes[1] == Bytes{0x11, 0x03}));
-  // No delay between the two wake-up writes, then the 5 ms execution time.
-  CHECK((bus.delays == std::vector<std::uint32_t>{5, 5}));
+  // The 5 ms execution time after each wake-up write, far inside the 100 ms
+  // window.
+  CHECK((bus.delays == std::vector<std::uint32_t>{5, 5, 5}));
 
   // A sensor that was awake ACKs both writes.
   CHECK(sensor.wake_up().has_value());
@@ -295,13 +298,15 @@ void cleaning_and_identity() {
   FakeBus bus;
   Sps30 sensor(bus.io());
   CHECK(sensor.start_fan_cleaning().has_value());
-  CHECK(bus.delays.back() == 5);
+  CHECK((bus.delays == std::vector<std::uint32_t>{5}));
 
-  // Default interval 604800 s is 0x00093A80.
+  // Default interval 604800 s is 0x00093A80. The read waits the 5 ms of
+  // table 8 for firmware 1.0 before it reads.
+  bus.delays.clear();
   bus.reply({0x0009, 0x3A80});
   const auto interval = sensor.read_auto_cleaning_interval();
   CHECK(interval && *interval == Sps30::kDefaultAutoCleaningIntervalS);
-  CHECK(bus.delays.back() == 5);
+  CHECK((bus.delays == std::vector<std::uint32_t>{5}));
   CHECK(sensor.write_auto_cleaning_interval(0x00093A80u).has_value());
   const std::array<std::uint8_t, 2> high{0x00, 0x09};
   const std::array<std::uint8_t, 2> low{0x3A, 0x80};

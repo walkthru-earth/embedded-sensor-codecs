@@ -145,9 +145,16 @@ The SPS30 takes the same callbacks as the SEN6x, with `Sps30Io`. Wire SEL to GND
 
 esc::Sps30 particles{{.context = my_bus, .write = sen_write, .read = sen_read, .delay_ms = sen_delay}};
 
-void sample_particles() {
+// Once, from idle mode. Start Measurement is refused outside idle mode.
+void start_particles() {
   if (const auto started = particles.start_measurement(); !started)
     std::printf("sps30 %s\n", esc::sps30_error_name(started.error()));
+}
+
+// Then every sample. A new reading comes every second.
+void sample_particles() {
+  const auto ready = particles.data_ready();
+  if (!ready || !*ready) return;
   const auto values = particles.read_measured_values();
   if (!values) return;
   // A NaN or infinite float from the sensor leaves its field empty.

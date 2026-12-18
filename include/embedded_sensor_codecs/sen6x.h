@@ -451,26 +451,27 @@ public:
 
 private:
   // Value / 10 for the uint16 PM and number concentration words.
-  static constexpr std::optional<float> pm_mass(std::uint16_t word) noexcept {
+  [[nodiscard]] static constexpr std::optional<float> pm_mass(std::uint16_t word) noexcept {
     if (word == kUnknownU16)
       return std::nullopt;
     return static_cast<float>(word) / 10.0f;
   }
 
-  static constexpr std::optional<float> scaled_i16(std::uint16_t word,
+  [[nodiscard]] static constexpr std::optional<float> scaled_i16(std::uint16_t word,
                                                    float scale) noexcept {
     if (word == kUnknownI16)
       return std::nullopt;
     return static_cast<float>(std::bit_cast<std::int16_t>(word)) / scale;
   }
 
-  constexpr bool io_ready() const noexcept {
+  [[nodiscard]] constexpr bool io_ready() const noexcept {
     return io_.write != nullptr && io_.read != nullptr &&
            io_.delay_ms != nullptr;
   }
 
   // Writes the command and waits its execution time.
-  std::expected<void, Sen6xError> send(Sen6xCommand command) noexcept {
+  [[nodiscard]] std::expected<void, Sen6xError>
+  send(Sen6xCommand command) noexcept {
     if (!io_ready())
       return std::unexpected(Sen6xError::IoUnset);
     const std::array<std::uint8_t, 2> bytes{
@@ -484,7 +485,7 @@ private:
 
   // Writes the command with N data words and waits its execution time.
   template <std::size_t N>
-  std::expected<void, Sen6xError>
+  [[nodiscard]] std::expected<void, Sen6xError>
   send_words(Sen6xCommand command,
              const std::array<std::uint16_t, N> &words) noexcept {
     if (!io_ready())
@@ -498,7 +499,7 @@ private:
 
   // Writes the command, waits its execution time, reads N words.
   template <std::size_t N>
-  std::expected<std::array<std::uint16_t, N>, Sen6xError>
+  [[nodiscard]] std::expected<std::array<std::uint16_t, N>, Sen6xError>
   read_words(Sen6xCommand command) noexcept {
     if (const auto sent = send(command); !sent)
       return std::unexpected(sent.error());
@@ -508,7 +509,7 @@ private:
     return decode_words<N>(std::span<const std::uint8_t, N * 3>(bytes));
   }
 
-  std::expected<Sen6xStatus, Sen6xError>
+  [[nodiscard]] std::expected<Sen6xStatus, Sen6xError>
   read_status(Sen6xCommand command) noexcept {
     const auto words = read_words<2>(command);
     if (!words)
@@ -517,7 +518,7 @@ private:
                               (*words)[1]};
   }
 
-  std::expected<Sen6xText, Sen6xError>
+  [[nodiscard]] std::expected<Sen6xText, Sen6xError>
   read_text(Sen6xCommand command) noexcept {
     const auto words = read_words<16>(command);
     if (!words)
