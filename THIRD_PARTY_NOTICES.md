@@ -17,7 +17,7 @@ expression that names both licenses.
 
 ## Origin of every file
 
-Audited on 2026-12-18. Each source file was first written in the
+Audited on 2026-12-18. Each source file of release 1.0.0 was first written in the
 [opensensor-space-firmware](https://github.com/walkthru-earth/opensensor-space-firmware)
 repository by Walkthru.Earth and copied here from its commit
 `d6941703c8fd32178350dc23b806dfa722454d8b`. The git history of each firmware
@@ -32,6 +32,9 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/ltr553.h` | `firmware/common/sensors/src/os_ltr553.h` | `a02cb8e` (2026-09-08) | Lite-On LTR-553ALS-WA datasheet Rev 1.0 |
 | `include/embedded_sensor_codecs/max17048.h` | `firmware/common/sensors/src/os_max17048.h` | `d2a840c` (2026-10-16) | Analog Devices MAX17048/MAX17049 datasheet |
 | `include/embedded_sensor_codecs/module.h` | parts of `firmware/common/logger/src/os_sensor_module.h` | `9478602` (2026-10-26) | OpenSensor plugin contract, no external source |
+| `include/embedded_sensor_codecs/sensirion_crc.h` | none, written here for 1.1.0. The CRC moved out of `sen6x.h` | | Sensirion SPS30 datasheet version 2.0 section 6.2 and SEN6x datasheet version 1.0 section 4.6 |
+| `include/embedded_sensor_codecs/sps30.h`, `tests/test_sps30.cpp` | none, written here for 1.1.0 | | Sensirion SPS30 datasheet version 2.0 (June 2023), sections 1, 2, 4 and 6. No Sensirion driver code |
+| `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
 ## Sensirion's own SEN63C driver
@@ -43,6 +46,9 @@ under BSD-3-Clause. Walkthru.Earth keeps an unmodified fork at
 `sen6x.h` is a separate C++ implementation from the datasheet and takes no
 code from either, so the BSD-3-Clause terms do not apply here.
 
+`sps30.h` and `sensirion_crc.h` were written from the SPS30 and SEN6x
+datasheets in the same way and take no code from any Sensirion driver.
+
 ## Datasheets
 
 Datasheets are cited for facts such as register addresses, command ids,
@@ -52,5 +58,6 @@ scale factors and timings. Facts are not copied code.
 | :--- | :--- |
 | Plantower PMSA003, PMS5003T | Plantower product datasheets, 32-byte UART protocol |
 | Sensirion SEN6x | SEN6x datasheet, version 1.0, October 2026 |
+| Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
 | Lite-On LTR-553ALS-WA | Datasheet Rev 1.0, as published by M5Stack for the CoreS3, https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/core/K128%20CoreS3/LTR-553ALS-WA.PDF |
 | Analog Devices MAX17048 | MAX17048/MAX17049 datasheet |

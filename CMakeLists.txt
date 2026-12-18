@@ -52,7 +52,7 @@ if(ESP_PLATFORM)
     # component's own source. CI checks the last -std flag.
     target_compile_options(${COMPONENT_LIB} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>")
 else()
-    project(embedded_sensor_codecs VERSION 1.0.0 LANGUAGES CXX)
+    project(embedded_sensor_codecs VERSION 1.1.0 LANGUAGES CXX)
     # Strict -std=c++23 on the host, the dialect the OpenSensor firmware host
     # tests use. The ESP-IDF build above uses gnu++23 like the firmware.
     if(NOT DEFINED CMAKE_CXX_EXTENSIONS)
