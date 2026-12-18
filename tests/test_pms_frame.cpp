@@ -565,30 +565,152 @@ consteval bool larger_bin_above_smaller() {
 }
 static_assert(larger_bin_above_smaller());
 
-// A six-bin sensor in dust whose >5 and >10 um counts read as 25.0 C and
-// 20.0 %, matching the reference, on some updates by chance. Its version
-// rules Pms5003s out, and only agreement rules Pmsx003 out. Pms5003t locks
-// only once kReferenceAgreementsToLock updates agreed, never on 3 or 9.
-consteval bool coincident_agreement(std::uint16_t agreeing, bool locks) {
+// A six-bin sensor in dry dust, the reviewer's case. Its >5 um count jumps
+// between readings of 25.0 C and 90.0 C, and the >10 um count between 20.0
+// and 10.0 %, which a 10 to 20 % reference passes. 15 of 20 updates agree
+// with the reference. The steps rule Pms5003t out from the frame, agreement
+// then stops counting, and the sensor locks its own layout. It never locks
+// Pms5003t and never reaches Fault.
+consteval bool jumping_dust_never_pms5003t() {
   plantower::PmsDetector detector;
   constexpr plantower::PmsReference reference{
-      .temperature_c = 25.0f, .relative_humidity_percent = 20.0f};
+      .temperature_c = 25.0f, .relative_humidity_percent = 15.0f};
   for (std::uint16_t pm = 1; pm <= 20; ++pm) {
-    // The rest read as 90.0 C and 10.0 %, warm, so they count for nothing.
-    const bool agrees = pm <= agreeing;
+    const bool agrees = pm % 4 != 0;
     detector.observe(words(pm, 3000, agrees ? 250 : 900, agrees ? 200 : 100,
                            0x9800),
                      kSettled + pm * kSecond, kWake, reference);
+    if (detector.variant() == PmsVariant::Pms5003t ||
+        detector.evidence().state == PmsDetection::Fault)
+      return false;
   }
+  const auto evidence = detector.evidence();
+  if (detector.variant() != PmsVariant::Pmsx003 ||
+      evidence.reference_agreements != 15 || evidence.against_pmsx003 != 0 ||
+      evidence.against_pms5003t < 3)
+    return false;
+  // After the lock, more chance agreement does not count against it.
+  for (std::uint16_t pm = 21; pm <= 30; ++pm)
+    detector.observe(words(pm, 3000, pm % 2 == 0 ? 250 : 900,
+                           pm % 2 == 0 ? 200 : 100, 0x9800),
+                     kSettled + pm * kSecond, kWake, reference);
+  return detector.variant() == PmsVariant::Pmsx003 &&
+         detector.evidence().against_lock == 0;
+}
+static_assert(jumping_dust_never_pms5003t());
+
+// A six-bin sensor whose >5 and >10 um counts hold steady at a reading of
+// 25.0 C and 20.0 %, inside the step limits, and agree with the reference on
+// some updates. No step rules Pms5003t out, so the floor is the guard. 3 and
+// 9 agreeing updates do not lock Pms5003t, 10 do. That lock is the wrong
+// lock the header names, and why a board that knows the model pins it.
+consteval bool steady_agreement(std::uint16_t agreeing, bool locks) {
+  plantower::PmsDetector detector;
+  for (std::uint16_t pm = 1; pm <= 20; ++pm)
+    detector.observe(words(pm, 3000, 250, 200, 0x9800),
+                     kSettled + pm * kSecond, kWake,
+                     pm <= agreeing
+                         ? std::optional{plantower::PmsReference{
+                               .temperature_c = 25.0f,
+                               .relative_humidity_percent = 15.0f}}
+                         : std::nullopt);
   return detector.evidence().reference_agreements == agreeing &&
          detector.evidence().against_pmsx003 == agreeing &&
          detector.evidence().against_pms5003t == 0 &&
          (locks ? detector.variant() == PmsVariant::Pms5003t
                 : !detector.variant());
 }
-static_assert(coincident_agreement(3, false));
-static_assert(coincident_agreement(9, false));
-static_assert(coincident_agreement(10, true));
+static_assert(steady_agreement(3, false));
+static_assert(steady_agreement(9, false));
+static_assert(steady_agreement(10, true));
+
+// A real PMS5003T in dust, warming by 0.1 C and drying by 0.2 % each update,
+// with a reference that follows the room. No step crosses a limit, so it
+// still locks.
+consteval bool smooth_pms5003t_locks() {
+  plantower::PmsDetector detector;
+  for (std::uint16_t pm = 1; pm <= 20; ++pm)
+    detector.observe(
+        words(pm, 3000, static_cast<std::uint16_t>(250 + pm),
+              static_cast<std::uint16_t>(400 - 2 * pm), 0x9100),
+        kSettled + pm * kSecond, kWake,
+        plantower::PmsReference{.temperature_c = 25.0f,
+                                .relative_humidity_percent = 40.0f});
+  return detector.variant() == PmsVariant::Pms5003t &&
+         detector.evidence().against_pms5003t == 0;
+}
+static_assert(smooth_pms5003t_locks());
+
+// The step limits, at the edge. 2.0 C and 5.0 % are allowed, 2.1 C and 5.1 %
+// are a step. A step against the update before a gap over kStepWindowMs, or
+// before a new wake stamp, is not judged. The new stamp here lies in the
+// past, as when a caller learns of a wake late, so the settle time has
+// passed and only the dropped step memory keeps the step out.
+consteval std::uint8_t steps(std::uint16_t t2, std::uint16_t h2,
+                             std::int64_t gap_us, bool new_wake) {
+  plantower::PmsDetector detector;
+  detector.observe(words(1, 3000, 250, 400, 0x9100), kSettled, kWake,
+                   std::nullopt);
+  const std::int64_t wake = new_wake ? kWake - kSecond : kWake;
+  detector.observe(words(2, 3000, t2, h2, 0x9100), kSettled + gap_us, wake,
+                   std::nullopt);
+  return detector.evidence().against_pms5003t;
+}
+static_assert(steps(270, 400, kSecond, false) == 0);
+static_assert(steps(230, 450, kSecond, false) == 0);
+static_assert(steps(271, 400, kSecond, false) == 1);
+static_assert(steps(229, 400, kSecond, false) == 1);
+static_assert(steps(250, 451, kSecond, false) == 1);
+static_assert(steps(250, 349, kSecond, false) == 1);
+static_assert(steps(300, 400, 5 * kSecond, false) == 1);
+static_assert(steps(300, 400, 5 * kSecond + 1, false) == 0);
+static_assert(steps(300, 400, kSecond, true) == 0);
+
+// A repeated frame is no update, so it is never a step, and the step is
+// judged against the last distinct update. Negative temperatures step by
+// their signed difference.
+consteval bool steps_skip_repeats() {
+  plantower::PmsDetector detector;
+  detector.observe(words(1, 3000, 250, 400, 0x9100), kSettled, kWake,
+                   std::nullopt);
+  for (int repeat = 0; repeat < 3; ++repeat)
+    detector.observe(words(1, 3000, 250, 400, 0x9100),
+                     kSettled + repeat * kSecond, kWake, std::nullopt);
+  detector.observe(words(2, 3000, 260, 400, 0x9100), kSettled + 4 * kSecond,
+                   kWake, std::nullopt);
+  plantower::PmsDetector cold;
+  cold.observe(words(1, 3000, static_cast<std::uint16_t>(-15), 400, 0x9100),
+               kSettled, kWake, std::nullopt);
+  cold.observe(words(2, 3000, 5, 400, 0x9100), kSettled + kSecond, kWake,
+               std::nullopt);
+  // Stable mode repeats a set for a while. The step window runs from the
+  // first frame of a set, so repeats do not stretch it.
+  plantower::PmsDetector held;
+  held.observe(words(1, 3000, 250, 400, 0x9100), kSettled, kWake,
+               std::nullopt);
+  held.observe(words(1, 3000, 250, 400, 0x9100), kSettled + 2 * kSecond,
+               kWake, std::nullopt);
+  held.observe(words(1, 3000, 250, 400, 0x9100), kSettled + 4 * kSecond,
+               kWake, std::nullopt);
+  held.observe(words(2, 3000, 300, 400, 0x9100), kSettled + 6 * kSecond,
+               kWake, std::nullopt);
+  return detector.evidence().distinct_updates == 2 &&
+         detector.evidence().against_pms5003t == 0 &&
+         cold.evidence().against_pms5003t == 0 &&
+         held.evidence().against_pms5003t == 0;
+}
+static_assert(steps_skip_repeats());
+
+// The first update after a wake has nothing to step from, even when the
+// clock is near zero and the wake stamp lies before it.
+consteval bool first_update_never_steps() {
+  plantower::PmsDetector detector;
+  detector.observe(words(1, 3000, 250, 400, 0x9100), kSecond, -40 * kSecond,
+                   std::nullopt);
+  return detector.evidence().distinct_updates == 1 &&
+         detector.evidence().against_pms5003t == 0;
+}
+static_assert(first_update_never_steps());
 
 // A lock that needs no agreement is not held back by the floor. Clean bins
 // rule Pmsx003 out from the frame, so three agreements are enough.

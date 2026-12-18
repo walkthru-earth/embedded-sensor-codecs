@@ -383,6 +383,21 @@ struct PmsCommandAnswer {
 //   above 60 C. The lower bound is the operating range.
 // - Pms5003s. Word 13 above 2000, the 0 to 2 mg/m3 maximum range in ug/m3
 //   (PMS5003S V2.2 technical index).
+// - Pms5003t, the step rule. Word 11 moved by more than kStepMaxDeciC
+//   (2.0 C) or word 12 by more than kStepMaxDeciPercent (5.0 %) since the
+//   last distinct update, when that update came at most kStepWindowMs
+//   before. Project heuristic. The PMS5003T reads a temperature and
+//   humidity chip inside the sensor, and the sensor sends a new value set
+//   every 200 to 800 ms in fast mode and about every 2.3 s in stable mode
+//   (kFastIntervalMaxMs, kStableUpdateMs). A chip cannot move 2 C or 5 %
+//   between two such updates. The >5 and >10 um counts that a six-bin
+//   sensor sends in words 11 and 12 jump by tens between updates in dust.
+//   This rule, not the reference, is what keeps a six-bin sensor in dust
+//   from locking Pms5003t. The window keeps a caller that polls in passive
+//   mode only now and then from reading a real change over minutes as a
+//   step. Such a caller loses this protection, so it should pin the
+//   variant. The step memory is part of the evidence, so every wake and
+//   note_wake() drop it.
 // - With a reference. A caller may pass a trusted temperature and humidity
 //   from another sensor on the same Thing. The rule is sign aware, and all
 //   three margins are a project heuristic.
@@ -396,6 +411,16 @@ struct PmsCommandAnswer {
 //     temperature. That counts against Pms5003t. A six-bin sensor in clean
 //     air decodes its small >5 um count as 0 to 2 C, so this tells it from a
 //     PMS5003T.
+//   - A dry reference weakens the humidity half of agreement. At 10 to 20 %
+//     the 15 % tolerance passes any word 12 up to about 300, so a >10 um
+//     count agrees on humidity almost always, and only the >5 um count has
+//     to land near 10 x the reference temperature. The step rule above is
+//     the guard against that in dust.
+//   - Once the frame alone rules Pms5003t out with kRuleOutContradictions,
+//     agreement no longer counts against Pmsx003 and Pms5003s, and their
+//     counts fall back to the frame-only ones. A six-bin sensor whose
+//     counts happen to agree with the reference then still locks Pmsx003
+//     instead of ending in Fault. reference_agreements keeps counting.
 //   - A Pms5003t lock that needs reference agreement to rule out Pmsx003 or
 //     Pms5003s, because the bin, version and formaldehyde rules alone did
 //     not reach kRuleOutContradictions, also needs at least
@@ -443,9 +468,14 @@ struct PmsCommandAnswer {
 // - A real PMS5003S locks only after its formaldehyde crosses a multiple of
 //   256 ug/m3 three times, the only documented way to contradict Pmsx003.
 // - A lock is the layout the heuristic favours, not proof. A clone, a faulty
-//   sensor, or a six-bin sensor whose counts track the reference for more
-//   than kReferenceAgreementsToLock updates can be locked wrongly. Pin the
-//   variant when the board knows it, the pin stays the override.
+//   sensor, or a six-bin sensor whose >5 and >10 um counts stay within the
+//   step limits and track the reference for kReferenceAgreementsToLock
+//   updates can be locked wrongly. A dry reference makes the last more
+//   likely. Pin the variant whenever the board knows the model.
+// - A real PMS5003T whose temperature or humidity jumps past the step
+//   limits three times, from a gust, a door or a breath, is ruled out until
+//   the next wake. That delays its lock, and after a lock it returns the
+//   detector to Unknown.
 // - A layout with 1 or 2 contradictions blocks its own lock until the next
 //   wake or reset(), even if the contradictions came from a corrupted frame
 //   that passed the 16-bit sum.
@@ -461,6 +491,11 @@ inline constexpr float kReferenceColdMarginC = 10.0f;
 static_assert(kReferenceColdMarginC > kReferenceToleranceC,
               "pms_reference_margins_overlap");
 inline constexpr std::uint32_t kReferenceAgreementsToLock = 10;
+inline constexpr int kStepMaxDeciC = 20;       // 2.0 C
+inline constexpr int kStepMaxDeciPercent = 50; // 5.0 %
+inline constexpr std::uint32_t kStepWindowMs = 5000;
+static_assert(kStepWindowMs >= 2 * kStableUpdateMs,
+              "pms_step_window_shorter_than_two_updates");
 static_assert(kReferenceAgreementsToLock >= kRuleOutContradictions &&
                   kReferenceAgreementsToLock <= kLockMinimumUpdates,
               "pms_reference_agreements_out_of_range");
@@ -527,8 +562,26 @@ public:
     }
     const bool version_changed =
         distinct_ != 0 && (words[12] >> 8) != (last_[12] >> 8);
+    // The step from the last distinct update, judged only when that update
+    // is recent enough for the limits to hold.
+    bool stepped = false;
+    if (distinct_ != 0 && now_us >= last_update_us_ &&
+        static_cast<std::uint64_t>(now_us) -
+                static_cast<std::uint64_t>(last_update_us_) <=
+            std::uint64_t{kStepWindowMs} * 1000U) {
+      const int temperature_step =
+          static_cast<int>(static_cast<std::int16_t>(words[10])) -
+          static_cast<int>(static_cast<std::int16_t>(last_[10]));
+      const int humidity_step =
+          static_cast<int>(words[11]) - static_cast<int>(last_[11]);
+      stepped = temperature_step > kStepMaxDeciC ||
+                -temperature_step > kStepMaxDeciC ||
+                humidity_step > kStepMaxDeciPercent ||
+                -humidity_step > kStepMaxDeciPercent;
+    }
     for (std::size_t index = 0; index < words.size(); ++index)
       last_[index] = words[index];
+    last_update_us_ = now_us;
     if (distinct_ != 0xFFFFFFFFU)
       ++distinct_;
 
@@ -548,6 +601,8 @@ public:
       contradicted[1] = true;
     if (word13 > kFormaldehydeMaxUgM3)
       contradicted[2] = true;
+    if (stepped)
+      contradicted[1] = true;
     for (std::size_t index = 0; index < contradicted.size(); ++index)
       if (contradicted[index] && from_frame_[index] != 0xFF)
         ++from_frame_[index];
@@ -560,15 +615,24 @@ public:
       if (distance(t_c, reference->temperature_c) <= kReferenceToleranceC &&
           distance(rh_percent, reference->relative_humidity_percent) <=
               kReferenceTolerancePercent) {
-        contradicted[0] = contradicted[2] = true;
         if (agreements_ != 0xFFFFFFFFU)
           ++agreements_;
+        // Once the frame alone rules Pms5003t out, agreement is chance and
+        // says nothing against the six-bin layouts.
+        if (from_frame_[1] < kRuleOutContradictions)
+          contradicted[0] = contradicted[2] = true;
       } else if (t_c < reference->temperature_c - kReferenceColdMarginC)
         contradicted[1] = true;
     }
     for (std::size_t index = 0; index < contradicted.size(); ++index)
       if (contradicted[index] && against_[index] != 0xFF)
         ++against_[index];
+    // With Pms5003t ruled out by the frame, the six-bin layouts are judged
+    // by the frame alone, so earlier agreement does not push them to Fault.
+    if (from_frame_[1] >= kRuleOutContradictions) {
+      against_[0] = from_frame_[0];
+      against_[2] = from_frame_[2];
+    }
 
     if (locked_) {
       if (contradicted[*locked_] && ++against_lock_ >= kRuleOutContradictions)
@@ -624,7 +688,11 @@ private:
   // True when locking the layout at `index` needs reference agreement to
   // rule another layout out, and too few updates agreed. Agreement counts
   // against Pmsx003 and Pms5003s only, so only they are checked. The cold
-  // rule against Pms5003t is not covered.
+  // rule against Pms5003t is not covered. With today's rules the Pms5003s
+  // check never decides. A Pms5003t lock needs no version change, so every
+  // frame-only contradiction of Pmsx003 is a bin one, which also counts
+  // against Pms5003s. It stays so that a new frame rule against Pmsx003
+  // alone cannot open the floor.
   [[nodiscard]] constexpr bool
   needs_agreements(std::size_t index) const noexcept {
     if (agreements_ >= kReferenceAgreementsToLock)
@@ -644,6 +712,7 @@ private:
 
   std::optional<std::int64_t> wake_us_;
   std::array<std::uint16_t, 13> last_{};
+  std::int64_t last_update_us_ = 0;
   std::uint32_t distinct_ = 0;
   std::uint32_t reference_updates_ = 0;
   std::uint32_t agreements_ = 0;
