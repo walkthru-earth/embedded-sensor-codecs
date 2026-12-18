@@ -31,8 +31,8 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 
 | Header | Part | What it does |
 | :--- | :--- | :--- |
-| `pms_frame.h` | Plantower PMSA003, PMS5003T | Streaming parser for the 32-byte UART frame, with length and checksum counters. The caller names the model, so PMS5003T temperature and humidity never read as particle counts |
-| `pms_status.h` | Plantower | Row status from a sighting (missing, warming, stale, sensor error, valid), frame age and the rewake after a silence. All numbers are arguments |
+| `pms_frame.h` | Plantower PMS family with a 0x42 0x4D frame, PMS1003, PMS2003, PMS3003, PMS5003, PMS5003T, PMS5003S, PMS5003ST, PMS7003, PMS7003M, PMSA003, PMS9103M | Streaming parser for the 24, 32 and 40-byte UART frames with length and checksum counters, a per-variant layout table, capabilities per variant, passive mode and sleep command encoders and the 8-byte command answer. Pin a variant, or let the parser detect it. The length word names the 24 and 40-byte variants. Within the 32-byte frame an evidence rule with an explicit unknown state leaves the ambiguous words empty until the other layouts are ruled out, and it never guesses |
+| `pms_status.h` | Plantower | Row status from a sighting (missing, warming, stale, sensor error, valid), frame age, the rewake after a silence and `check_variant()`, which never reports a variant still being detected as a model mismatch. All numbers are arguments |
 | `sen6x.h` | Sensirion SEN62, SEN63C, SEN65, SEN66, SEN68, SEN69C | I2C framing with CRC-8, a descriptor per variant (`Sen6x::kLayouts`, checked at build time) with each field's type, divisor and sentinel, `identify()` by product type with a product name fallback that also reads the serial number and firmware version, measured and raw values of every variant (PM, RH, T, VOC and NOx index, HCHO, CO2), number concentrations, device status bits per variant, identity text, version, reset, fan cleaning, the SHT heater, temperature offset, altitude, CO2 self calibration and factory reset, the 24 s CO2 conditioning window of SEN63C and SEN69C, and a stop helper for a warm MCU reboot. Once a variant is known every command is gated by it and by the firmware version. The SEN63C read and decode keep their 1.1.0 names |
 | `sps30.h` | Sensirion SPS30 | I2C driver for every command of datasheet table 8 with its execution time, measured values in the IEEE754 float format with a non-finite value left empty, device status bits, auto cleaning interval, identity text, sleep and the two-write wake-up. `identify()` checks the product type and reads serial and version, `Sps30Variant` and `sps30_capabilities()` describe the one member |
 | `sen5x.h` | Sensirion SEN50, SEN54, SEN55 | I2C driver for the SEN5x family. `identify()` names the member from its published product name, or reports the family with no member for an unpublished one. One descriptor per member gates every command, and a command the member does not list returns `NotSupported` with no bus traffic. Measured values (PM, RH, T, VOC and NOx index) with the members' unmeasured fields left empty, number concentrations and typical particle size (0x0413), raw RH, T, VOC and NOx signals (0x03D2), device status bits, start, RHT and gas only start, stop, data ready, fan cleaning, auto cleaning interval and reset. `sen5x_capabilities()` says which quantities each member fills |
@@ -117,14 +117,18 @@ target_link_libraries(my_app PRIVATE walkthru_earth::embedded_sensor_codecs)
 
 namespace pms = embedded_sensor_codecs::plantower;
 
-pms::Parser parser{pms::Model::Pms5003t};
+pms::Parser parser{};  // auto mode, or pms::Parser{pms::PmsVariant::Pms5003t}
 
 void on_uart_byte(std::uint8_t byte) {
   if (const auto frame = parser.push(byte)) {
-    // frame->atmospheric_pm25, frame->temperature_deci_c, ...
+    // frame->values.pm25_ug_m3, frame->values.temperature_c, ...
+    // Empty when the variant lacks the quantity or is not settled yet.
+    // frame->variant names the layout once it is known.
   }
 }
 ```
+
+Plantower offers no model field or command. The parser reads the variant from the length word, 24 bytes for PMS2003 and PMS3003 and 40 bytes for PMS5003ST. Six-bin sensors, the PMS5003T and the PMS5003S all send 32 bytes, and only data words 11 to 13 differ. In auto mode those words stay empty until the other layouts are ruled out by `kRuleOutFrames` distinct frames that break their constraints (cumulative particle bins, the temperature, humidity and formaldehyde ranges in the manuals), and no sooner than `kDetectionMinimumFrames` distinct frames. A PMS5003T indoors is detected in about ten updates. A six-bin sensor in clean air and any PMS5003S are not detected, so pin the variant when the board knows it. `pms_frame.h` lists what the rule cannot guarantee.
 
 ### A SEN63C over your I2C
 

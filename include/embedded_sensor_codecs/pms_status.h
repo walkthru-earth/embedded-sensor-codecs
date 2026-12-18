@@ -4,12 +4,16 @@
 // passes its own warm-up, staleness and rewake numbers, so policy stays with
 // the caller. The Reading values are the pms_status classes of the OpenSensor
 // pmsa003 and pms5003t plugin modules. A caller that can tell a model
-// mismatch adds its own value after Valid.
+// mismatch adds its own value after Valid, and check_variant() below tells
+// it when.
 
+#include "embedded_sensor_codecs/pms_frame.h"
 #include "embedded_sensor_codecs/version.h"
 
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <span>
 
 namespace embedded_sensor_codecs::plantower {
 
@@ -75,6 +79,28 @@ struct Sighting {
          : sighting.age_ms > stale_after_ms ? Reading::Stale
          : sighting.sensor_error != 0       ? Reading::SensorError
                                             : Reading::Valid;
+}
+
+// The model check for a board that lists the variants it supports. A
+// variant the parser has not settled yet (Frame::variant empty) is Pending,
+// never Unsupported, so a supported sensor still being detected is never a
+// model mismatch. Only a settled variant missing from the list is
+// Unsupported.
+enum class [[nodiscard]] VariantCheck : std::uint8_t {
+  Supported = 1,
+  Pending = 2,
+  Unsupported = 3,
+};
+
+[[nodiscard]] constexpr VariantCheck
+check_variant(std::optional<PmsVariant> variant,
+              std::span<const PmsVariant> supported) noexcept {
+  if (!variant)
+    return VariantCheck::Pending;
+  for (const auto listed : supported)
+    if (listed == *variant)
+      return VariantCheck::Supported;
+  return VariantCheck::Unsupported;
 }
 
 } // namespace embedded_sensor_codecs::plantower

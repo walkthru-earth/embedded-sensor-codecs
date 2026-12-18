@@ -7,6 +7,9 @@
 
 #include <array>
 #include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -102,7 +105,7 @@ void resynchronize() {
   plantower::Frame result{};
   plantower::Parser resync{plantower::Model::Pms5003t};
   std::vector<std::uint8_t> stream(bytes.begin(), bytes.begin() + 14);
-  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x04})
+  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x05})
     stream.push_back(byte);
   stream.insert(stream.end(), bytes.begin(), bytes.end());
   std::size_t parsed = 0, at = 0;
@@ -134,7 +137,7 @@ void bad_length_on_fresh_header() {
   const auto bytes = frame(251, 634);
   plantower::Frame result{};
   plantower::Parser parser{plantower::Model::Pms5003t};
-  std::vector<std::uint8_t> stream{0x42, 0x4d, 0x00, 0x04};
+  std::vector<std::uint8_t> stream{0x42, 0x4d, 0x00, 0x05};
   stream.insert(stream.end(), bytes.begin(), bytes.end());
   int frames = 0;
   for (std::uint8_t byte : stream)
@@ -153,7 +156,7 @@ void two_bad_headers_after_cut_frame() {
   plantower::Frame result{};
   plantower::Parser parser{plantower::Model::Pms5003t};
   std::vector<std::uint8_t> stream(bytes.begin(), bytes.begin() + 14);
-  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x04, 0x42, 0x4d, 0x00, 0x05})
+  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x05, 0x42, 0x4d, 0x00, 0x06})
     stream.push_back(byte);
   stream.insert(stream.end(), bytes.begin(), bytes.end());
   int frames = 0;
@@ -164,6 +167,379 @@ void two_bad_headers_after_cut_frame() {
   CHECK(parser.checksum_failures() == 1);
   CHECK(result.temperature_deci_c == 251);
 }
+// Any frame of the family from its data words. The length word and checksum
+// follow the manuals, 2 x N + 2 and the sum of every byte before it.
+std::vector<std::uint8_t> build(std::initializer_list<std::uint16_t> words) {
+  std::vector<std::uint8_t> bytes{0x42, 0x4d};
+  const auto length = static_cast<std::uint16_t>(2 * words.size() + 2);
+  bytes.push_back(static_cast<std::uint8_t>(length >> 8));
+  bytes.push_back(static_cast<std::uint8_t>(length));
+  for (const auto word : words) {
+    bytes.push_back(static_cast<std::uint8_t>(word >> 8));
+    bytes.push_back(static_cast<std::uint8_t>(word));
+  }
+  std::uint16_t sum = 0;
+  for (const auto byte : bytes)
+    sum = static_cast<std::uint16_t>(sum + byte);
+  bytes.push_back(static_cast<std::uint8_t>(sum >> 8));
+  bytes.push_back(static_cast<std::uint8_t>(sum));
+  return bytes;
+}
+
+// A 32-byte frame. PM words 1 to 6 carry `pm`, so frames with a different
+// `pm` are distinct. Words 7 to 9 are large cumulative counts.
+std::vector<std::uint8_t> frame32(std::uint16_t pm, std::uint16_t gt2p5,
+                                  std::uint16_t word11, std::uint16_t word12,
+                                  std::uint16_t word13) {
+  return build({pm, static_cast<std::uint16_t>(pm + 1),
+                static_cast<std::uint16_t>(pm + 2), pm,
+                static_cast<std::uint16_t>(pm + 1),
+                static_cast<std::uint16_t>(pm + 2), 60000, 20000, 8000, gt2p5,
+                word11, word12, word13});
+}
+
+// Feeds a whole frame and returns what its last byte gave. No earlier byte
+// may complete a frame.
+std::optional<plantower::Frame> feed(plantower::Parser &parser,
+                                     const std::vector<std::uint8_t> &bytes) {
+  for (std::size_t i = 0; i + 1 < bytes.size(); ++i)
+    CHECK(!parser.push(bytes[i]).has_value());
+  return parser.push(bytes.back());
+}
+
+using plantower::PmsDetection;
+using plantower::PmsError;
+using plantower::PmsVariant;
+
+// The enum values are a contract with the firmware, 0 is never a variant.
+static_assert(std::to_underlying(PmsVariant::Pmsx003) == 1);
+static_assert(std::to_underlying(PmsVariant::Pms5003t) == 2);
+static_assert(std::to_underlying(PmsVariant::Pms5003s) == 3);
+static_assert(std::to_underlying(PmsVariant::Pms5003st) == 4);
+static_assert(std::to_underlying(PmsVariant::Pms3003) == 5);
+static_assert(plantower::pms_variant_name(PmsVariant::Pms5003st) ==
+              "PMS5003ST");
+static_assert(plantower::pms_variant_name(PmsVariant::Pmsx003) == "PMSx003");
+// Frame sizes from the length word, 4 + length.
+static_assert(plantower::pms_layout(PmsVariant::Pms3003)->length == 20);
+static_assert(plantower::pms_layout(PmsVariant::Pmsx003)->length == 28);
+static_assert(plantower::pms_layout(PmsVariant::Pms5003t)->length == 28);
+static_assert(plantower::pms_layout(PmsVariant::Pms5003s)->length == 28);
+static_assert(plantower::pms_layout(PmsVariant::Pms5003st)->length == 36);
+static_assert(plantower::kMaxFrameBytes == 40);
+// Capabilities per variant.
+constexpr auto kT = plantower::pms_capabilities(PmsVariant::Pms5003t);
+static_assert(kT.count_bins == 4 && kT.temperature && kT.relative_humidity &&
+              kT.version_error && !kT.formaldehyde);
+constexpr auto kS = plantower::pms_capabilities(PmsVariant::Pms5003s);
+static_assert(kS.count_bins == 6 && kS.formaldehyde && !kS.temperature &&
+              !kS.version_error);
+constexpr auto kSt = plantower::pms_capabilities(PmsVariant::Pms5003st);
+static_assert(kSt.count_bins == 6 && kSt.formaldehyde && kSt.temperature &&
+              kSt.relative_humidity && kSt.version_error);
+constexpr auto kX = plantower::pms_capabilities(PmsVariant::Pmsx003);
+static_assert(kX.count_bins == 6 && kX.version_error && !kX.temperature);
+constexpr auto k3003 = plantower::pms_capabilities(PmsVariant::Pms3003);
+static_assert(k3003.pm_cf1 && k3003.pm_atmospheric && k3003.count_bins == 0 &&
+              !k3003.version_error);
+static_assert(!plantower::pms_capabilities(static_cast<PmsVariant>(0)).pm_cf1);
+
+// Host commands. 0x42 + 0x4D + 0xE2 is 0x171 and so on.
+static_assert(plantower::encode_read_passive() ==
+              plantower::PmsCommandFrame{0x42, 0x4D, 0xE2, 0x00, 0x00, 0x01,
+                                         0x71});
+static_assert(plantower::encode_set_mode(plantower::PmsMode::Passive) ==
+              plantower::PmsCommandFrame{0x42, 0x4D, 0xE1, 0x00, 0x00, 0x01,
+                                         0x70});
+static_assert(plantower::encode_set_mode(plantower::PmsMode::Active) ==
+              plantower::PmsCommandFrame{0x42, 0x4D, 0xE1, 0x00, 0x01, 0x01,
+                                         0x71});
+static_assert(plantower::encode_sleep() ==
+              plantower::PmsCommandFrame{0x42, 0x4D, 0xE4, 0x00, 0x00, 0x01,
+                                         0x73});
+static_assert(plantower::encode_wake() ==
+              plantower::PmsCommandFrame{0x42, 0x4D, 0xE4, 0x00, 0x01, 0x01,
+                                         0x74});
+
+// The example frame of PMS5003 PTQ3004 V1.0 Appendix A, checksum 0x0613.
+void manual_example() {
+  const std::vector<std::uint8_t> bytes{
+      0x42, 0x4d, 0x00, 0x1c, 0x00, 0x67, 0x00, 0x9f, 0x00, 0xae, 0x00,
+      0x44, 0x00, 0x69, 0x00, 0x74, 0x43, 0xb6, 0x14, 0x38, 0x04, 0x3a,
+      0x00, 0x5a, 0x00, 0x1a, 0x00, 0x04, 0x98, 0x00, 0x06, 0x13};
+  plantower::Parser parser{PmsVariant::Pmsx003};
+  const auto result = feed(parser, bytes);
+  CHECK(result.has_value());
+  CHECK(result->variant == PmsVariant::Pmsx003);
+  CHECK(result->values.pm25_cf1_ug_m3 == 0x9f);
+  CHECK(result->values.gt0p3um_per_dl == 17334);
+  CHECK(result->values.gt10um_per_dl == 4);
+  CHECK(result->values.firmware_version == 0x98);
+  CHECK(result->values.error_code == 0);
+  CHECK(!result->values.temperature_c && !result->values.formaldehyde_ug_m3);
+  CHECK(result->length == 28 && result->data_words == 13);
+  CHECK(result->words[12] == 0x9800);
+  const auto identity = parser.identify();
+  CHECK(identity.has_value() && identity->pinned &&
+        identity->variant == PmsVariant::Pmsx003 &&
+        identity->firmware_version == 0x98);
+  CHECK(parser.evidence().state == PmsDetection::Pinned);
+}
+
+// Every pinned layout decodes its own words.
+void pinned_layouts() {
+  // PMS5003ST, 40 bytes. -5.5 C is -55, signed.
+  const auto st = build({1, 2, 3, 4, 5, 6, 700, 600, 500, 400, 300, 200, 85,
+                         static_cast<std::uint16_t>(-55), 456, 0, 0x2107});
+  CHECK(st.size() == 40);
+  plantower::Parser st_parser{PmsVariant::Pms5003st};
+  auto result = feed(st_parser, st);
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms5003st);
+  CHECK(result->values.formaldehyde_ug_m3 == 85);
+  CHECK(result->values.temperature_c == -5.5f);
+  CHECK(result->values.relative_humidity_percent == 45.6f);
+  CHECK(result->values.gt10um_per_dl == 200);
+  CHECK(result->values.firmware_version == 0x21 &&
+        result->values.error_code == 0x07);
+  CHECK(result->particle_count_fields == 6 && result->has_temperature_humidity);
+  CHECK(result->temperature_deci_c == -55 && result->humidity_deci_percent == 456);
+  CHECK(result->firmware_version == 0x21 && result->sensor_error == 0x07);
+  CHECK(result->data_words == 17 && result->words[15] == 0);
+
+  // PMS5003S, word 13 is formaldehyde and there is no version byte.
+  plantower::Parser s_parser{PmsVariant::Pms5003s};
+  result = feed(s_parser, frame32(10, 40, 9, 2, 123));
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms5003s);
+  CHECK(result->values.formaldehyde_ug_m3 == 123);
+  CHECK(result->values.gt5um_per_dl == 9 && result->values.gt10um_per_dl == 2);
+  CHECK(!result->values.firmware_version && !result->values.error_code);
+  CHECK(result->firmware_version == 0 && result->sensor_error == 0);
+
+  // PMS3003, 24 bytes, words 7 to 9 reserved.
+  const auto small = build({11, 12, 13, 14, 15, 16, 0, 0, 0});
+  CHECK(small.size() == 24);
+  plantower::Parser small_parser{PmsVariant::Pms3003};
+  result = feed(small_parser, small);
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms3003);
+  CHECK(result->values.pm10_ug_m3 == 16 && result->values.pm1_cf1_ug_m3 == 11);
+  CHECK(!result->values.gt0p3um_per_dl && !result->values.firmware_version);
+  CHECK(result->particle_count_fields == 0);
+
+  // A pinned parser refuses another frame size as a length failure, then
+  // takes its own frame.
+  plantower::Parser t_parser{plantower::Model::Pms5003t};
+  for (const auto byte : st)
+    CHECK(!t_parser.push(byte).has_value());
+  CHECK(t_parser.length_failures() == 1);
+  result = feed(t_parser, frame32(10, 40, 251, 634, 0x0700));
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms5003t);
+  CHECK(result->values.temperature_c == 25.1f);
+  CHECK(!result->values.gt5um_per_dl);
+}
+
+// The 8-byte answer to 0xE1 and 0xE4 is kept, not returned and not a
+// failure. A bad answer checksum is a checksum failure.
+void command_answers() {
+  plantower::Parser parser{plantower::Model::Pmsa003};
+  CHECK(!parser.identify().has_value() &&
+        parser.identify().error() == PmsError::NoFrame);
+  const auto answer = build({0xE400});
+  CHECK(answer.size() == 8);
+  for (const auto byte : answer)
+    CHECK(!parser.push(byte).has_value());
+  CHECK(parser.command_answers() == 1);
+  CHECK(parser.last_answer().has_value() &&
+        parser.last_answer()->command == 0xE4 &&
+        parser.last_answer()->data == 0x00);
+  CHECK(parser.length_failures() == 0 && parser.checksum_failures() == 0);
+  auto bad = build({0xE101});
+  bad[7] ^= 1;
+  for (const auto byte : bad)
+    CHECK(!parser.push(byte).has_value());
+  CHECK(parser.checksum_failures() == 1 && parser.command_answers() == 1);
+  // An answer does not count as a frame for identify().
+  CHECK(parser.identify().error() == PmsError::NoFrame);
+  CHECK(feed(parser, frame32(5, 40, 9, 2, 0x9800)).has_value());
+  CHECK(parser.identify().has_value());
+}
+
+// 24 and 40 byte frames name their variant from the length word alone.
+void auto_by_length() {
+  plantower::Parser parser{};
+  CHECK(parser.evidence().state == PmsDetection::Unknown);
+  const auto st = build({1, 2, 3, 4, 5, 6, 700, 600, 500, 400, 300, 200, 85,
+                         250, 456, 0, 0x2100});
+  auto result = feed(parser, st);
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms5003st);
+  CHECK(result->values.temperature_c == 25.0f);
+  CHECK(parser.evidence().state == PmsDetection::Detected);
+  auto identity = parser.identify();
+  CHECK(identity.has_value() && !identity->pinned &&
+        identity->variant == PmsVariant::Pms5003st &&
+        identity->firmware_version == 0x21);
+  result = feed(parser, build({11, 12, 13, 14, 15, 16, 0, 0, 0}));
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms3003);
+  identity = parser.identify();
+  CHECK(identity.has_value() && identity->variant == PmsVariant::Pms3003 &&
+        !identity->firmware_version);
+  CHECK(parser.length_failures() == 0);
+}
+
+// A PMS5003T indoors. 25.1 C is more than the >2.5 um count, which no
+// six-bin sensor can send, so both six-bin layouts are ruled out.
+void auto_detects_pms5003t() {
+  plantower::Parser parser{};
+  // Stable mode repeats each value set. Repeats are one distinct frame.
+  const auto first = frame32(100, 40, 251, 634, 0x0700);
+  for (int i = 0; i < 3; ++i)
+    CHECK(feed(parser, first).has_value());
+  CHECK(parser.evidence().distinct_frames == 1);
+  CHECK(parser.evidence().against_pmsx003 == 1);
+  for (std::uint16_t pm = 101; pm < 100 + plantower::kDetectionMinimumFrames - 1;
+       ++pm) {
+    const auto result = feed(parser, frame32(pm, 40, 251, 634, 0x0700));
+    CHECK(result.has_value());
+    // Not settled yet, words 11 to 13 stay empty.
+    CHECK(!result->variant);
+    CHECK(!result->values.temperature_c && !result->values.gt5um_per_dl);
+    CHECK(!result->values.firmware_version &&
+          !result->values.formaldehyde_ug_m3);
+    CHECK(result->values.gt2p5um_per_dl == 40 &&
+          result->values.pm25_ug_m3 == pm + 1);
+    CHECK(result->particle_count_fields == 4 &&
+          !result->has_temperature_humidity && result->firmware_version == 0);
+  }
+  CHECK(parser.evidence().state == PmsDetection::Unknown);
+  CHECK(parser.identify().error() == PmsError::Undetermined);
+  const auto result = feed(parser, frame32(200, 40, 251, 634, 0x0700));
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms5003t);
+  CHECK(result->values.temperature_c == 25.1f);
+  CHECK(result->values.relative_humidity_percent == 63.4f);
+  CHECK(result->values.firmware_version == 0x07);
+  CHECK(!result->values.gt5um_per_dl && !result->values.formaldehyde_ug_m3);
+  CHECK(result->has_temperature_humidity && result->temperature_deci_c == 251);
+  const auto evidence = parser.evidence();
+  CHECK(evidence.state == PmsDetection::Detected);
+  CHECK(evidence.distinct_frames == plantower::kDetectionMinimumFrames);
+  CHECK(evidence.against_pms5003t == 0);
+  CHECK(evidence.against_pmsx003 == plantower::kDetectionMinimumFrames);
+  CHECK(evidence.against_pms5003s == plantower::kDetectionMinimumFrames);
+  const auto identity = parser.identify();
+  CHECK(identity.has_value() && identity->variant == PmsVariant::Pms5003t &&
+        !identity->pinned && identity->firmware_version == 0x07);
+}
+
+// A six-bin sensor in dusty air. More than 99 >5 um particles per 0.1 L
+// reads above 99 C, and version 0x98 reads above 2 mg/m3.
+void auto_detects_six_bin() {
+  plantower::Parser parser{};
+  std::optional<plantower::Frame> result;
+  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
+    result = feed(parser, frame32(pm, 3000, 1200, 1100, 0x9800));
+  CHECK(result.has_value() && result->variant == PmsVariant::Pmsx003);
+  CHECK(result->values.gt5um_per_dl == 1200 &&
+        result->values.gt10um_per_dl == 1100);
+  CHECK(result->values.firmware_version == 0x98 && !result->values.temperature_c);
+  CHECK(result->particle_count_fields == 6);
+  CHECK(parser.identify()->variant == PmsVariant::Pmsx003);
+}
+
+// A six-bin sensor in clean air. Its small >5 and >10 um counts read as a
+// plausible PMS5003T, so words 11 and 12 stay empty. The version word means
+// the same in both remaining layouts and decodes.
+void auto_six_bin_in_clean_air_stays_unknown() {
+  plantower::Parser parser{};
+  std::optional<plantower::Frame> result;
+  for (std::uint16_t pm = 0; pm < 50; ++pm)
+    result = feed(parser, frame32(pm, 20, 5, 1, 0x9800));
+  CHECK(result.has_value() && !result->variant);
+  CHECK(!result->values.gt5um_per_dl && !result->values.temperature_c);
+  CHECK(!result->values.formaldehyde_ug_m3);
+  CHECK(result->values.firmware_version == 0x98 && result->values.error_code == 0);
+  CHECK(result->firmware_version == 0x98);
+  const auto evidence = parser.evidence();
+  CHECK(evidence.state == PmsDetection::Unknown);
+  CHECK(evidence.against_pmsx003 == 0 && evidence.against_pms5003t == 0);
+  CHECK(evidence.against_pms5003s == 50);
+  CHECK(parser.identify().error() == PmsError::Undetermined);
+}
+
+// A PMS5003S in dusty air. Pms5003t is ruled out, so all six bins decode,
+// but word 13 stays empty because a six-bin sensor reads it otherwise.
+void auto_pms5003s_never_guessed() {
+  plantower::Parser parser{};
+  std::optional<plantower::Frame> result;
+  for (std::uint16_t pm = 0; pm < 20; ++pm)
+    result = feed(parser, frame32(pm, 3000, 1200, 1100, 40 + pm));
+  CHECK(result.has_value() && !result->variant);
+  CHECK(result->values.gt10um_per_dl == 1100);
+  CHECK(!result->values.formaldehyde_ug_m3 && !result->values.firmware_version);
+  CHECK(parser.identify().error() == PmsError::Undetermined);
+}
+
+// A frame that breaks every candidate's constraints, three times, is a
+// conflict. Words 1 to 10 still decode.
+void auto_conflict() {
+  plantower::Parser parser{};
+  std::optional<plantower::Frame> result;
+  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
+    result = feed(parser, frame32(pm, 0, 2000, 5, 0x9800));
+  CHECK(parser.evidence().state == PmsDetection::Conflict);
+  CHECK(parser.identify().error() == PmsError::Conflict);
+  CHECK(result.has_value() && !result->variant);
+  CHECK(result->values.gt2p5um_per_dl == 0 && !result->values.gt5um_per_dl);
+  CHECK(!result->values.temperature_c && !result->values.firmware_version);
+}
+
+// Two contradictions do not rule a candidate out. The third does.
+void auto_rule_out_threshold() {
+  plantower::Parser parser{};
+  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
+    static_cast<void>(feed(parser, frame32(pm, 3000, 1200, 1100,
+                                           pm < 2 ? 0x9800 : 10)));
+  CHECK(parser.evidence().against_pms5003s == 2);
+  CHECK(parser.evidence().state == PmsDetection::Unknown);
+  static_cast<void>(feed(parser, frame32(99, 3000, 1200, 1100, 0x9800)));
+  CHECK(parser.evidence().against_pms5003s == plantower::kRuleOutFrames);
+  CHECK(parser.identify()->variant == PmsVariant::Pmsx003);
+}
+
+// A new frame size forgets the 32-byte evidence, as does reset_detection().
+void auto_resets() {
+  plantower::Parser parser{};
+  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
+    static_cast<void>(feed(parser, frame32(pm, 40, 251, 634, 0x0700)));
+  CHECK(parser.identify()->variant == PmsVariant::Pms5003t);
+  static_cast<void>(feed(parser, build({1, 2, 3, 4, 5, 6, 0, 0, 0})));
+  CHECK(parser.identify()->variant == PmsVariant::Pms3003);
+  auto result = feed(parser, frame32(1, 40, 251, 634, 0x0700));
+  CHECK(result.has_value() && !result->variant);
+  CHECK(parser.evidence().distinct_frames == 1);
+  parser.reset_detection();
+  CHECK(parser.identify().error() == PmsError::NoFrame);
+  CHECK(parser.evidence().distinct_frames == 0);
+}
+
+// A false header that claims 40 bytes swallows the start of a real 32-byte
+// frame. After its checksum fails the real frame is already whole in the
+// buffer and comes out on that same byte.
+void resync_inside_long_frame() {
+  plantower::Parser parser{};
+  const auto real = frame32(7, 40, 251, 634, 0x0700);
+  const auto next = frame32(8, 40, 251, 634, 0x0700);
+  std::vector<std::uint8_t> stream{0x42, 0x4d, 0x00, 0x24};
+  stream.insert(stream.end(), real.begin(), real.end());
+  stream.insert(stream.end(), next.begin(), next.end());
+  std::vector<std::size_t> completed;
+  for (std::size_t i = 0; i < stream.size(); ++i)
+    if (const auto result = parser.push(stream[i])) {
+      completed.push_back(i + 1);
+      CHECK(result->values.pm1_ug_m3 == (completed.size() == 1 ? 7 : 8));
+    }
+  CHECK(completed.size() == 2);
+  CHECK(completed[0] == 40 && completed[1] == stream.size());
+  CHECK(parser.checksum_failures() == 1 && parser.length_failures() == 0);
+}
 } // namespace
 
 int main() {
@@ -171,5 +547,17 @@ int main() {
   resynchronize();
   bad_length_on_fresh_header();
   two_bad_headers_after_cut_frame();
+  manual_example();
+  pinned_layouts();
+  command_answers();
+  auto_by_length();
+  auto_detects_pms5003t();
+  auto_detects_six_bin();
+  auto_six_bin_in_clean_air_stays_unknown();
+  auto_pms5003s_never_guessed();
+  auto_conflict();
+  auto_rule_out_threshold();
+  auto_resets();
+  resync_inside_long_frame();
   return 0;
 }

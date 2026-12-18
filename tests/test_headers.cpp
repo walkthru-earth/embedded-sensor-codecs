@@ -30,6 +30,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -56,6 +57,11 @@ static_assert(*codecs::Sen5x::decode_measured_values(
 static_assert(codecs::classify_sps30_product_type("00080000").has_value());
 static_assert(codecs::plantower::classify({.present = true}, 0) ==
               codecs::plantower::Reading::Valid);
+static_assert(codecs::plantower::pms_capabilities(
+                  codecs::plantower::PmsVariant::Pms5003st)
+                  .formaldehyde);
+static_assert(codecs::plantower::check_variant(std::nullopt, {}) ==
+              codecs::plantower::VariantCheck::Pending);
 static_assert(*codecs::Sgp4x::decode_sgp41({1, 2}).nox_raw_ticks == 2);
 static_assert(*codecs::Sfa30::decode_values({5, 100, 200}).hcho_ppb == 1.0f);
 static_assert(*codecs::Ens160::decode_values(std::array<std::uint8_t, 6>{
@@ -80,11 +86,14 @@ static_assert(codecs::climate_crc8(std::span<const std::uint8_t, 2>(
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
+  codecs::plantower::Parser automatic{};
   codecs::Sfa30UartParser shdlc;
   codecs::SenseairS8Parser s8;
   codecs::Mhz19Parser mhz19;
   if (s8.push(0xFE).has_value() || mhz19.push(0xFF).has_value())
     return 1;
-  return parser.push(0x42).has_value() || shdlc.push(0x7E).has_value() ? 1
-                                                                       : 0;
+  return parser.push(0x42).has_value() || automatic.push(0x42).has_value() ||
+                 shdlc.push(0x7E).has_value()
+             ? 1
+             : 0;
 }
