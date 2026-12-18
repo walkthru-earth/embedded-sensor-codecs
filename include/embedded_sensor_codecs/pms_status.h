@@ -82,10 +82,12 @@ struct Sighting {
 }
 
 // The model check for a board that lists the variants it supports. A
-// variant the parser has not settled yet (Frame::variant empty) is Pending,
+// variant the parser has not locked yet (Frame::variant empty) is Pending,
 // never Unsupported, so a supported sensor still being detected is never a
-// model mismatch. Only a settled variant missing from the list is
-// Unsupported.
+// model mismatch. Only a locked variant missing from the list is
+// Unsupported. In the Fault state Frame::variant is also empty, so this
+// stays Pending for as long as the fault lasts. A board reads
+// Parser::evidence().state to see Fault.
 enum class [[nodiscard]] VariantCheck : std::uint8_t {
   Supported = 1,
   Pending = 2,

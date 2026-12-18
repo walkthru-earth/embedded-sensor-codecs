@@ -368,21 +368,33 @@ struct PmsCommandAnswer {
 //   distinct update. Both layouts put the firmware version there, and a
 //   version should not change while the sensor runs. That is an inference,
 //   no manual says it.
-// - Pms5003t. Word 11 read signed outside -100 to 600, the -10 to 60 C
-//   operating range, or word 12 above 1000, which is 100.0 % (PMS5003T V1.1
-//   section 4).
+// - Pms5003t. Word 11 read signed outside -100 to 990, or word 12 above
+//   1000, which is 100.0 %. PMS5003T V1.1 section 4 gives a 0 to 99 C
+//   measuring range and a -10 to 60 C operating range. The upper bound is
+//   the measuring range, because a sensor in a sunlit enclosure can read
+//   above 60 C. The lower bound is the operating range.
 // - Pms5003s. Word 13 above 2000, the 0 to 2 mg/m3 maximum range in ug/m3
 //   (PMS5003S V2.2 technical index).
 // - With a reference. A caller may pass a trusted temperature and humidity
-//   from another sensor on the same Thing. When word 11 / 10 is within
-//   kReferenceToleranceC of the reference temperature and word 12 / 10 within
-//   kReferenceTolerancePercent of the reference humidity, the update counts
-//   against Pmsx003 and Pms5003s. When either is outside, it counts against
-//   Pms5003t. This is how a six-bin sensor in clean air is told from a
-//   PMS5003T. The tolerances are a project heuristic. They start from the
-//   PMS5003T consistency of 1.5 C and 3 % (V1.1 section 4) and add room for
-//   the heat of the sensor's own fan and laser and for where the reference
-//   sits.
+//   from another sensor on the same Thing. The rule is sign aware, and all
+//   three margins are a project heuristic.
+//   - Agreement. Word 11 / 10 within kReferenceToleranceC of the reference
+//     temperature and word 12 / 10 within kReferenceTolerancePercent of the
+//     reference humidity, on the same update. That counts against Pmsx003
+//     and Pms5003s. The tolerances start from the PMS5003T consistency of
+//     1.5 C and 3 % (V1.1 section 4) and add room for self-heating and for
+//     where the reference sits.
+//   - Cold. Word 11 / 10 more than kReferenceColdMarginC below the reference
+//     temperature. That counts against Pms5003t. A six-bin sensor in clean
+//     air decodes its small >5 um count as 0 to 2 C, so this tells it from a
+//     PMS5003T.
+//   - Anything else adds nothing. The fan and laser warm a PMS5003T's own
+//     sensor, and an enclosure or sun warms it more, so it reads warmer than
+//     the air around it. Warmer air holds the same water at a lower relative
+//     humidity, so its humidity reads lower. A warm reading or a humidity
+//     disagreement is what a real PMS5003T sends and is never counted
+//     against it. A reference next to a heat source, warmer than the PMS by
+//     more than kReferenceColdMarginC, breaks the cold rule.
 //
 // Decision.
 // - Lock a layout when it has 0 contradictions, both others have at least
@@ -396,7 +408,9 @@ struct PmsCommandAnswer {
 // What the rule cannot guarantee.
 // - It never names the model within Pmsx003. PMS1003, PMS5003, PMS7003,
 //   PMS7003M, PMSA003 and PMS9103M send the same frame.
-// - Without a reference, a six-bin sensor in clean air is never locked.
+// - Without a reference, or with one that sits less than
+//   kReferenceColdMarginC above the decoded reading, a six-bin sensor in
+//   clean air is never locked.
 //   Its small >5 and >10 um counts read as a plausible 0 to 2 C and 0 to 2 %,
 //   so nothing contradicts Pms5003t.
 // - A PMS5003T in hot, dry and dusty air, where the >2.5 um count is at least
@@ -419,11 +433,14 @@ struct PmsCommandAnswer {
 inline constexpr std::uint8_t kRuleOutContradictions = 3;
 inline constexpr std::uint32_t kLockMinimumUpdates = 20;
 inline constexpr std::int16_t kTemperatureMinDeciC = -100;
-inline constexpr std::int16_t kTemperatureMaxDeciC = 600;
+inline constexpr std::int16_t kTemperatureMaxDeciC = 990;
 inline constexpr std::uint16_t kHumidityMaxDeciPercent = 1000;
 inline constexpr std::uint16_t kFormaldehydeMaxUgM3 = 2000;
 inline constexpr float kReferenceToleranceC = 5.0f;
 inline constexpr float kReferenceTolerancePercent = 15.0f;
+inline constexpr float kReferenceColdMarginC = 10.0f;
+static_assert(kReferenceColdMarginC > kReferenceToleranceC,
+              "pms_reference_margins_overlap");
 
 enum class PmsDetection : std::uint8_t {
   Pinned = 1,  // built with a variant, no detection runs
@@ -517,7 +534,7 @@ public:
           distance(rh_percent, reference->relative_humidity_percent) <=
               kReferenceTolerancePercent)
         contradicted[0] = contradicted[2] = true;
-      else
+      else if (t_c < reference->temperature_c - kReferenceColdMarginC)
         contradicted[1] = true;
     }
     for (std::size_t index = 0; index < contradicted.size(); ++index)

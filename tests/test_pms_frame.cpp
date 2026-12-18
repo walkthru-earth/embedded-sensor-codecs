@@ -458,17 +458,18 @@ consteval bool locks_pms5003t() {
 }
 static_assert(locks_pms5003t());
 
-// A six-bin sensor in dusty air. 700 >5 um particles read as 70 C, version
-// 0x98 reads as 38.9 mg/m3.
+// A six-bin sensor in dusty air. 1500 >5 um particles read as 150 C, above
+// the 99 C measuring range, version 0x98 reads as 38.9 mg/m3.
 consteval bool locks_six_bin_in_dust() {
   plantower::PmsDetector detector;
-  run(detector, 20, 3000, 700, 300, 0x9800);
+  run(detector, 20, 3000, 1500, 300, 0x9800);
   return detector.variant() == PmsVariant::Pmsx003;
 }
 static_assert(locks_six_bin_in_dust());
 
 // A six-bin sensor in clean air stays Unknown without a reference. A
-// reference of 24 C and 45 % shows that 0.5 C and 0.1 % are not a PMS5003T.
+// reference of 25 C shows that 0.5 C, more than 10 C colder, is not a
+// PMS5003T.
 consteval bool clean_air_needs_reference() {
   plantower::PmsDetector alone;
   run(alone, 200, 20, 5, 1, 0x9800);
@@ -476,7 +477,7 @@ consteval bool clean_air_needs_reference() {
     return false;
   plantower::PmsDetector with_reference;
   run(with_reference, 20, 20, 5, 1, 0x9800,
-      plantower::PmsReference{.temperature_c = 24.0f,
+      plantower::PmsReference{.temperature_c = 25.0f,
                               .relative_humidity_percent = 45.0f});
   return with_reference.variant() == PmsVariant::Pmsx003 &&
          with_reference.evidence().reference_updates == 20 &&
@@ -484,25 +485,85 @@ consteval bool clean_air_needs_reference() {
 }
 static_assert(clean_air_needs_reference());
 
-// A PMS5003T in hot, dry and dusty air breaks no six-bin rule. A reference
-// within 5 C and 15 % locks it, one outside does not.
-consteval bool hot_dusty_pms5003t_with_reference() {
+// A PMS5003T at 35.0 C and 25.0 %, version 0x91, in hot, dry and dusty air
+// breaks no six-bin rule. Its version rules Pms5003s out. A reference within
+// 5 C and 15 % locks it. A reference 6 C cooler and 20 % wetter is what
+// self-heating looks like. It adds nothing, so the detector waits, and it
+// never locks Pmsx003 or reaches Fault. The same reference with clean bins
+// lets the bins rule Pmsx003 out, and Pms5003t locks.
+consteval bool pms5003t_with_reference() {
+  constexpr plantower::PmsReference near{.temperature_c = 31.0f,
+                                         .relative_humidity_percent = 37.0f};
+  constexpr plantower::PmsReference self_heated{
+      .temperature_c = 29.0f, .relative_humidity_percent = 45.0f};
   plantower::PmsDetector alone;
-  run(alone, 50, 3000, 350, 250, 0x0700);
+  run(alone, 50, 3000, 350, 250, 0x9100);
   if (alone.variant())
     return false;
-  plantower::PmsDetector near;
-  run(near, 20, 3000, 350, 250, 0x0700,
-      plantower::PmsReference{.temperature_c = 31.0f,
-                              .relative_humidity_percent = 37.0f});
-  plantower::PmsDetector far;
-  run(far, 20, 3000, 350, 250, 0x0700,
-      plantower::PmsReference{.temperature_c = 29.0f,
-                              .relative_humidity_percent = 25.0f});
-  return near.variant() == PmsVariant::Pms5003t && !far.variant() &&
-         far.evidence().against_pms5003t == 20;
+  plantower::PmsDetector with_near;
+  run(with_near, 20, 3000, 350, 250, 0x9100, near);
+  if (with_near.variant() != PmsVariant::Pms5003t)
+    return false;
+  plantower::PmsDetector dusty;
+  run(dusty, 200, 3000, 350, 250, 0x9100, self_heated);
+  const auto evidence = dusty.evidence();
+  if (dusty.variant() || evidence.state != PmsDetection::Unknown ||
+      evidence.against_pms5003t != 0 || evidence.reference_updates != 200)
+    return false;
+  plantower::PmsDetector clean;
+  run(clean, 20, 40, 350, 250, 0x9100, self_heated);
+  return clean.variant() == PmsVariant::Pms5003t &&
+         clean.evidence().state == PmsDetection::Locked;
 }
-static_assert(hot_dusty_pms5003t_with_reference());
+static_assert(pms5003t_with_reference());
+
+// Warmer than the reference never counts against Pms5003t, however far.
+// Colder by more than 10 C always does.
+consteval bool reference_sign() {
+  plantower::PmsDetector warm;
+  run(warm, 5, 3000, 600, 100, 0x9100,
+      plantower::PmsReference{.temperature_c = 20.0f,
+                              .relative_humidity_percent = 60.0f});
+  plantower::PmsDetector cold;
+  run(cold, 5, 3000, 189, 100, 0x9100,
+      plantower::PmsReference{.temperature_c = 29.0f,
+                              .relative_humidity_percent = 10.0f});
+  plantower::PmsDetector colder;
+  run(colder, 5, 3000, 189, 100, 0x9100,
+      plantower::PmsReference{.temperature_c = 29.0f,
+                              .relative_humidity_percent = 30.0f});
+  // 18.9 C is 10.1 C below 29 C, only colder by more than the margin counts.
+  plantower::PmsDetector edge;
+  run(edge, 5, 3000, 190, 100, 0x9100,
+      plantower::PmsReference{.temperature_c = 29.0f,
+                              .relative_humidity_percent = 30.0f});
+  return warm.evidence().against_pms5003t == 0 &&
+         cold.evidence().against_pms5003t == 5 &&
+         colder.evidence().against_pms5003t == 5 &&
+         edge.evidence().against_pms5003t == 0;
+}
+static_assert(reference_sign());
+
+// A PMS5003T in a sunlit enclosure at 65.0 C, inside the 0 to 99 C measuring
+// range. It locks, the operating range is not a contradiction.
+consteval bool hot_enclosure_pms5003t() {
+  plantower::PmsDetector detector;
+  run(detector, 20, 40, 650, 150, 0x9100);
+  return detector.variant() == PmsVariant::Pms5003t &&
+         detector.evidence().against_pms5003t == 0;
+}
+static_assert(hot_enclosure_pms5003t());
+
+// The >10 um count above the >5 um count alone contradicts both six-bin
+// layouts.
+consteval bool larger_bin_above_smaller() {
+  plantower::PmsDetector detector;
+  run(detector, 1, 3000, 200, 300, 0x0000);
+  return detector.evidence().against_pmsx003 == 1 &&
+         detector.evidence().against_pms5003s == 1 &&
+         detector.evidence().against_pms5003t == 0;
+}
+static_assert(larger_bin_above_smaller());
 
 // A reference that is not finite is ignored.
 consteval bool non_finite_reference_ignored() {
@@ -530,7 +591,7 @@ static_assert(locks_pms5003s());
 // Every layout contradicted is a fault, never a guess.
 consteval bool fault() {
   plantower::PmsDetector detector;
-  run(detector, 3, 0, 700, 5, 0x9800);
+  run(detector, 3, 0, 1500, 5, 0x9800);
   return !detector.variant() &&
          detector.evidence().state == PmsDetection::Fault;
 }
@@ -539,11 +600,11 @@ static_assert(fault());
 // A layout with one contradiction blocks its own lock.
 consteval bool one_contradiction_blocks_lock() {
   plantower::PmsDetector detector;
-  run(detector, 1, 3000, 700, 300, 0x9800);
+  run(detector, 1, 3000, 1500, 300, 0x9800);
   // >5 um above >2.5 um once, against Pmsx003 and Pms5003s.
-  detector.observe(words(50, 100, 700, 300, 0x9800), kSettled + 50 * kSecond,
+  detector.observe(words(50, 100, 1500, 300, 0x9800), kSettled + 50 * kSecond,
                    kWake, std::nullopt);
-  run(detector, 40, 3000, 700, 300, 0x9800, std::nullopt, 100);
+  run(detector, 40, 3000, 1500, 300, 0x9800, std::nullopt, 100);
   return !detector.variant() &&
          detector.evidence().against_pmsx003 == 1 &&
          detector.evidence().state == PmsDetection::Unknown;
@@ -653,7 +714,7 @@ void auto_reference_and_fault() {
 
   plantower::Parser faulty{};
   for (std::uint16_t pm = 1; pm <= 3; ++pm)
-    result = feed(faulty, frame32(pm, 0, 700, 5, 0x9800),
+    result = feed(faulty, frame32(pm, 0, 1500, 5, 0x9800),
                   {.now_us = kSettled, .wake_us = kWake, .reference = std::nullopt});
   CHECK(faulty.evidence().state == PmsDetection::Fault);
   CHECK(faulty.identify().error() == PmsError::Fault);
