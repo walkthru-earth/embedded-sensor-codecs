@@ -517,7 +517,7 @@ void scan_at_boot() {
 
 `I2cScanIo` has one optional callback, `probe`, which sends the address with the write bit and nothing else. An address that NACKs it gets no other traffic. That is the SMBus Quick Command (SMBus 3.3, 6.5.1), and some SMBus devices take it as a command to switch something on or off. Leave `probe` empty when the bus may hold one.
 
-`ScanOutcome` says what each step learned. `Found` and `Confirmed` add a part to the report. `Unconfirmed` is a declared LTR553 with no `probe`, which nothing can check. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
+`ScanOutcome` says what each step learned. `Found`, `Confirmed`, `Unconfirmed` and `Conflict` add a part to the report. `Unconfirmed` is a declared LTR553 with no `probe`, which nothing can check, so the report holds the board's word for it. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
 
 What the planner does not know.
 
