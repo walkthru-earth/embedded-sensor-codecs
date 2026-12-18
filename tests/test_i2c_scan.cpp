@@ -1110,6 +1110,22 @@ void ambiguous_bosch() {
   CHECK(!bme680->violated);
 }
 
+// A part at 0x23 with the LTR553 part number and another maker is not an
+// LTR553. The scan reads both id bytes and names nothing.
+void ltr553_wrong_maker() {
+  auto other = registers({{0x86, 0x92}, {0x87, 0x06}});
+  Bus bus;
+  bus.place(0x23, *other);
+  const auto report = run(*kOpen, bus);
+  const auto step = result_at(report, 0x23, ScanProbe::Ltr553);
+  CHECK(step && step->outcome == ScanOutcome::Unrecognized);
+  CHECK(step->detail == std::to_underlying(codecs::Ltr553Error::WrongId));
+  CHECK(!report.found_at(0x23));
+  // The pointer moved past 0x87, so the maker byte was read.
+  CHECK(other->pointer == 0x88);
+  CHECK(!other->violated);
+}
+
 // The chip id names the family and the member or revision is unknown. The
 // family is reported with variant 0, never a guessed member, and the error
 // stays in the detail.
@@ -1385,6 +1401,7 @@ int main() {
   declared_variant_conflict();
   declared_family_conflict();
   bosch_unknown_member();
+  ltr553_wrong_maker();
   warm_boot();
   scd4x_variant_unavailable();
   asleep_sps30();

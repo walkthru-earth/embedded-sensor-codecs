@@ -1492,55 +1492,42 @@ inline bool register_read(void *context, std::uint8_t address,
           .write = nullptr};
 }
 
-// The LTR553 id read of the scan. It reads and checks what
-// Ltr553::identify() reads and checks, PART_ID part number 0x9 and then
-// MANUFAC_ID 0x05, and stops at the same byte. It also keeps PART_ID, so
-// a revision other than 0x2 is reported with its byte, the way
-// identify_bosch() keeps the BMP5xx REV_ID. Read only.
+// The LTR553 id read of the scan. It runs Ltr553::identify(), so the
+// check lives in one place, through a read only view that also keeps the
+// PART_ID byte it read. A revision other than 0x2 is then reported with
+// its byte, the way identify_bosch() keeps the BMP5xx REV_ID. The bus
+// traffic is exactly that of identify().
 struct Ltr553ScanId {
   std::expected<Ltr553Identity, Ltr553Error> identity =
       std::unexpected(Ltr553Error::IoUnset);
   std::optional<std::uint8_t> part_id; // 0x86, empty when not read
 };
 
+struct Ltr553ReadView {
+  const I2cScanIo *io = nullptr;
+  std::optional<std::uint8_t> part_id;
+};
+
+inline bool ltr553_view_read(void *context, std::uint8_t address,
+                             std::uint8_t reg,
+                             std::span<std::uint8_t> data) noexcept {
+  auto &view = *static_cast<Ltr553ReadView *>(context);
+  if (!register_read(const_cast<I2cScanIo *>(view.io), address, reg, data))
+    return false;
+  if (reg == Ltr553::kRegPartId && !data.empty())
+    view.part_id = data[0];
+  return true;
+}
+
 [[nodiscard]] inline Ltr553ScanId
 identify_ltr553(const I2cScanIo &io) noexcept {
-  Ltr553ScanId result;
-  std::array<std::uint8_t, 1> byte{};
-  const auto read_one = [&](std::uint8_t reg) -> std::optional<std::uint8_t> {
-    if (!register_read(const_cast<I2cScanIo *>(&io), Ltr553::kAddress, reg,
-                       byte))
-      return std::nullopt;
-    return byte[0];
-  };
-  result.part_id = read_one(Ltr553::kRegPartId);
-  if (!result.part_id) {
-    result.identity = std::unexpected(Ltr553Error::IdReadFailed);
-    return result;
-  }
-  if ((*result.part_id >> 4) != (Ltr553::kPartId >> 4)) {
-    result.identity = std::unexpected(Ltr553Error::WrongId);
-    return result;
-  }
-  const auto maker = read_one(Ltr553::kRegManufacturerId);
-  if (!maker) {
-    result.identity = std::unexpected(Ltr553Error::IdReadFailed);
-    return result;
-  }
-  if (*maker != Ltr553::kManufacturerId) {
-    result.identity = std::unexpected(Ltr553Error::WrongId);
-    return result;
-  }
-  const auto revision = static_cast<std::uint8_t>(*result.part_id & 0x0Fu);
-  if (revision != (Ltr553::kPartId & 0x0Fu)) {
-    result.identity = std::unexpected(Ltr553Error::UnknownRevision);
-    return result;
-  }
-  result.identity = Ltr553Identity{
-      .part_number = static_cast<std::uint8_t>(*result.part_id >> 4),
-      .revision = revision,
-      .manufacturer_id = *maker};
-  return result;
+  Ltr553ReadView view{.io = &io, .part_id = std::nullopt};
+  const Ltr553 light(Ltr553Io{.context = &view,
+                              .read = ltr553_view_read,
+                              .write = nullptr,
+                              .delay_ms = nullptr,
+                              .millis = nullptr});
+  return {.identity = light.identify(), .part_id = view.part_id};
 }
 
 template <typename Text>
