@@ -4,7 +4,7 @@
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://isocpp.org/)
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-6.1.1%20on%20ESP32--S3-red.svg)](https://docs.espressif.com/projects/esp-idf/)
 
-Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x and SPS30 I2C words, drive the LTR-553 light sensor and the MAX17048 fuel gauge over callbacks you pass in, and map OpenSensor sensor module columns at build time, with board renames. Setup and command calls that can fail return `std::expected`. The LTR-553 and MAX17048 `read()` calls return a reading with validity flags, and the PMS parser returns `std::optional`. Nothing throws, allocates or owns a bus.
+Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x and SPS30 I2C words, drive the LTR-553 light sensor and the MAX17048 fuel gauge over callbacks you pass in, and map OpenSensor sensor module columns at build time, with board renames. They also measure with the I2C temperature and humidity sensors Sensirion SHT4x, SHT3x and SHT2x, TE HTU21D, Silicon Labs Si7013, Si7020 and Si7021, TI HDC1080 and Aosong AHT10, AHT20 and AHT21, and tell apart the ones that share an address. Setup and command calls that can fail return `std::expected`. The LTR-553 and MAX17048 `read()` calls return a reading with validity flags, and the PMS parser returns `std::optional`. Nothing throws, allocates or owns a bus.
 
 Built and maintained by **[Walkthru.Earth](https://walkthru.earth)** for the [OpenSensor](https://github.com/walkthru-earth/opensensor-space-firmware) environmental sensors, where this code ran first.
 
@@ -45,6 +45,13 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `senseair_s8.h` | Senseair S8 | Modbus RTU request encoders with the CRC-16, a streaming reply parser that checks the CRC and finds frames by content, `identify()` from input registers 26 to 31, meter status, CO2, background and zero calibration and the ABC period. Reads are limited to 6 registers at build time |
 | `mhz19.h` | Winsen MH-Z19B, MH-Z19C | 9-byte request encoders for each command the member's manual documents, refused at build time for the other member, and a streaming parser for the CO2 reply with its checksum. The protocol cannot name the member, so `identify()` returns `NotIdentifiable` |
 | `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h`, `sps30.h`, `sen5x.h`, `sgp4x.h`, `sfa30.h`, `scd4x.h` and `scd30.h` |
+| `sht4x.h` | Sensirion SHT40, SHT41, SHT43, SHT45 | Measurement at three repeatabilities, serial number, soft reset and the six heater commands as encoders, at 0x44, 0x45 and 0x46 |
+| `sht3x.h` | Sensirion SHT30, SHT31, SHT35 | Single shot and periodic measurement, ART, break, status register, serial number, soft reset and the heater commands as constants, at 0x44 and 0x45 |
+| `sht2x.h` | Sensirion SHT20, SHT21, SHT25, TE HTU21D, Silicon Labs Si7013, Si7020, Si7021 | No hold measurement with the status bit check and the HTU21D diagnostic words, user register encoders that keep the reserved bits, electronic id, Si70xx firmware revision and heater level, per variant waits, at 0x40 and 0x41 for a Si7013 with AD0 high |
+| `hdc1080.h` | TI HDC1080, HDC1050 | Sequence mode measurement, configuration encoder, software reset as its own call, battery status, manufacturer and device id, serial number |
+| `aht2x.h` | Aosong AHT10, AHT20, AHT21 | Power-on calibration check, the AHT10 initialize and soft reset commands, measurement with CRC where the part sends one, busy and calibration flags. The AHT20 follows its May 2021 data sheet |
+| `climate_common.h` | Temperature and humidity sensors | `ClimateIo`, `climate_crc8` with the start value each part uses, `ClimateCapabilities` and the humidity crop |
+| `climate_identify.h` | Shared addresses 0x40, 0x44, 0x45, 0x46 | `identify_0x40()`, `identify_0x44()`, `identify_0x45()` and `identify_0x46()`, which name the family at an address with read-only commands |
 | `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
@@ -356,6 +363,34 @@ void on_s8_byte(std::uint8_t byte) {
 
 Every S8 encoder and the parser default to address 254, "any sensor", as in the Senseair examples. Senseair TDE2067 table 4 note 2 says that address is for production and test only and must not be used in an installed network. The default is this library's choice for one S8 alone on a dedicated UART. With more sensors on the line, set each sensor's address and pass it to every call.
 
+### Temperature and humidity on a shared address
+
+The SHT3x and the SHT4x both use 0x44 and 0x45. The SHT2x family, the HTU21D, the Si70xx and the HDC1080 all use 0x40. `climate_identify.h` asks each family for its serial number with read-only commands. The comment above each helper lists every transaction and what it does to the documented neighbours. Any other device at the same address also receives those commands, so run a helper only when the board says the address is free. The library is board neutral and leaves that list of reserved addresses to the board.
+
+```cpp
+#include <embedded_sensor_codecs/climate_identify.h>
+
+namespace esc = embedded_sensor_codecs;
+
+const esc::ClimateIo io{.context = my_bus, .write = i2c_write, .read = i2c_read, .delay_ms = i2c_delay};
+
+void find_climate_sensor() {
+  const auto found = esc::identify_0x44(io);
+  if (!found) {
+    std::printf("0x44 %s\n", esc::climate_identify_error_name(found.error()));
+    return;
+  }
+  if (found->family == esc::ClimateFamily::Sht4x) {
+    esc::Sht4x sht{io, found->address};
+    const auto values = sht.measure();
+    if (values)
+      std::printf("%.2f C\n", static_cast<double>(*values->temperature_c));
+  }
+}
+```
+
+A part names only its family. SHT40, SHT41, SHT43 and SHT45 answer alike, as do SHT30, SHT31 and SHT35, the SHT2x parts and the HTU21D, and the HDC1080 and HDC1050. The Si70xx parts name themselves in their electronic id. The AHT10, AHT20 and AHT21 have no id at all, so `Aht2x::identify()` returns `NotIdentifiable` when something answers 0x38. A scan cannot find an AHT by itself, so the board must declare it explicitly with its variant. A register-addressed part at 0x40, such as an ES7210 audio codec, would take the first write of `identify_0x40()` as a write to its register 0xFC.
+
 ### Module columns
 
 `resolve()` takes a module's `kColumns` and any table whose rows have a `name`, and gives each column's index at build time. A column missing from the table stops the build with `module_column_missing_from_board_fields` in the diagnostic.
@@ -401,9 +436,15 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Mhz19Error` | `NotIdentifiable`, `OutOfRange` |
 | `Ltr553Error` | `IoUnset`, `IdReadFailed`, `WrongId`, `WriteFailed` |
 | `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
+| `Sht4xError` | `IoUnset`, `BadAddress`, `WriteNack`, `ReadNack`, `Crc`, `Unstable` |
+| `Sht3xError` | `IoUnset`, `BadAddress`, `WriteNack`, `ReadNack`, `Crc`, `Unstable` |
+| `Sht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `WrongQuantity`, `NotSupported`, `BadArgument`, `Unrecognized`, `BadAddress` |
+| `Hdc1080Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Unrecognized` |
+| `Aht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `Busy`, `Uncalibrated`, `NotIdentifiable`, `NotSupported` |
+| `ClimateIdentifyError` | `IoUnset`, `NoDevice`, `Unrecognized` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
-`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name`, `sht4x_error_name`, `sht3x_error_name`, `sht2x_error_name`, `hdc1080_error_name`, `aht2x_error_name`, `climate_identify_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
 
 ## Migrating from the OpenSensor firmware headers
 
@@ -440,7 +481,7 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160`, `test_sen6x_family`, `test_scd4x`, `test_scd30`, `test_senseair_s8`, `test_mhz19` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words, an SFA30 UART payload over 255 bytes, a SEN6x descriptor with a word count out of range, PM, RH and T out of order, a sentinel that disagrees with its type, a field past its reply, a repeated field, a raw field among measured values or the other way round, or capabilities and command groups that disagree with its fields, and a reply passed to the decode of another SEN6x variant or an unknown variant, an S8 read of 0 or more than 6 registers and an MH-Z19C command its manual does not document, and check the diagnostic names the reason.
+The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160`, `test_sen6x_family`, `test_scd4x`, `test_scd30`, `test_senseair_s8`, `test_mhz19`, the rename tests in `test_module` and the temperature and humidity tests (`test_sht4x`, `test_sht3x`, `test_sht2x`, `test_hdc1080`, `test_aht2x`, `test_climate_identify`, on the shared fake bus in `tests/climate_fake_bus.h`) were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words, an SFA30 UART payload over 255 bytes, a `climate_crc8` span without a fixed extent, SHT4x, SHT3x and AHT20 replies of the wrong length, a SEN6x descriptor with a word count out of range, PM, RH and T out of order, a sentinel that disagrees with its type, a field past its reply, a repeated field, a raw field among measured values or the other way round, or capabilities and command groups that disagree with its fields, and a reply passed to the decode of another SEN6x variant or an unknown variant, an S8 read of 0 or more than 6 registers and an MH-Z19C command its manual does not document, and check the diagnostic names the reason.
 
 ## License and attribution
 

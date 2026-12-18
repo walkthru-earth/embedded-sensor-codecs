@@ -2,7 +2,11 @@
 // with -fno-exceptions and -fno-rtti (see CMakeLists.txt). Nothing here may
 // need exceptions, RTTI or the heap.
 
+#include "embedded_sensor_codecs/aht2x.h"
+#include "embedded_sensor_codecs/climate_common.h"
+#include "embedded_sensor_codecs/climate_identify.h"
 #include "embedded_sensor_codecs/ens160.h"
+#include "embedded_sensor_codecs/hdc1080.h"
 #include "embedded_sensor_codecs/ltr553.h"
 #include "embedded_sensor_codecs/max17048.h"
 #include "embedded_sensor_codecs/mhz19.h"
@@ -18,11 +22,15 @@
 #include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/sfa30.h"
 #include "embedded_sensor_codecs/sgp4x.h"
+#include "embedded_sensor_codecs/sht2x.h"
+#include "embedded_sensor_codecs/sht3x.h"
+#include "embedded_sensor_codecs/sht4x.h"
 #include "embedded_sensor_codecs/sps30.h"
 #include "embedded_sensor_codecs/version.h"
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace codecs = embedded_sensor_codecs;
@@ -59,6 +67,16 @@ static_assert(*codecs::Scd30::decode_measurement({0x43C8, 0, 0, 0, 0, 0})
 static_assert(codecs::Mhz19::decode_reading(codecs::Mhz19::encode_read_co2())
                   .co2_ppm.has_value());
 static_assert(codecs::SenseairS8::encode_read_co2().has_value());
+static_assert(codecs::Sht4x::temperature_c(65535) == 130.0f);
+static_assert(codecs::Sht3x::relative_humidity_percent(65535) == 100.0f);
+static_assert(codecs::Sht2x::relative_humidity_percent(0x8000) == 56.5f);
+static_assert(codecs::Hdc1080::temperature_c(0x6000) == 21.875f);
+static_assert(codecs::Aht2x::temperature_c(0x80000) == 50.0f);
+static_assert(codecs::climate_family_name(codecs::ClimateFamily::Sht2x) ==
+              "SHT2x");
+static_assert(codecs::climate_crc8(std::span<const std::uint8_t, 2>(
+                                       std::array<std::uint8_t, 2>{0x68, 0x3A}),
+                                   0x00) == 0x7C);
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
