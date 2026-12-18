@@ -12,6 +12,7 @@
 #include <deque>
 #include <limits>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -357,6 +358,69 @@ void unset_io() {
   Sps30 empty(Sps30Io{});
   CHECK(empty.data_ready().error() == Sps30Error::IoUnset);
 }
+void identify_and_variant() {
+  static_assert(std::to_underlying(codecs::Sps30Variant::Sps30) == 1);
+  static_assert(codecs::sps30_variant_name(codecs::Sps30Variant::Sps30) ==
+                "SPS30");
+  static_assert(Sps30::kAddresses == std::array<std::uint8_t, 1>{0x69});
+  static_assert(codecs::sps30_capabilities(codecs::Sps30Variant::Sps30) ==
+                codecs::Sps30Capabilities{.pm_mass = true,
+                                          .pm_number = true,
+                                          .typical_particle_size = true});
+  static_assert(codecs::sps30_capabilities(
+                    static_cast<codecs::Sps30Variant>(0)) ==
+                codecs::Sps30Capabilities{});
+
+  // Product type, serial, version. Reads only, every write a bare pointer.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    bus.reply({0x3030, 0x3038, 0x3030, 0x3030});
+    bus.reply({0x4142, 0x4344, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    bus.reply({0x0203});
+    const auto identity = sensor.identify();
+    CHECK(identity && identity->variant == codecs::Sps30Variant::Sps30);
+    CHECK(identity->serial.view() == "ABCD");
+    CHECK(identity->version.major == 2 && identity->version.minor == 3);
+    CHECK((bus.commands == std::vector<std::uint16_t>{0xD002, 0xD033, 0xD100}));
+    for (const auto &write : bus.writes)
+      CHECK(write.size() == 2);
+    CHECK(bus.delays.empty() && bus.replies.empty());
+  }
+  // Another clean product type, nothing more is read.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    bus.reply({0x5345, 0x4E35, 0x3500, 0x0000});
+    const auto identity = sensor.identify();
+    CHECK(!identity && identity.error() == Sps30Error::UnknownProduct);
+    CHECK(bus.commands.size() == 1);
+  }
+  // NACK, CRC and short read on the way.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    bus.nack_write = true;
+    CHECK(sensor.identify().error() == Sps30Error::WriteNack);
+  }
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    bus.reply({0x3030, 0x3038, 0x3030, 0x3030});
+    bus.corrupt_byte = 11;
+    CHECK(sensor.identify().error() == Sps30Error::Crc);
+  }
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    bus.reply({0x3030, 0x3038, 0x3030, 0x3030});
+    bus.reply({0x4142, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    bus.replies.push_back({});
+    CHECK(sensor.identify().error() == Sps30Error::ReadNack);
+  }
+  CHECK(std::strcmp(codecs::sps30_error_name(Sps30Error::UnknownProduct),
+                    "unknown-product") == 0);
+}
 } // namespace
 
 int main() {
@@ -367,5 +431,6 @@ int main() {
   sleep_and_wake();
   cleaning_and_identity();
   unset_io();
+  identify_and_variant();
   return 0;
 }

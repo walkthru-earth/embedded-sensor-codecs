@@ -34,6 +34,9 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/module.h` | parts of `firmware/common/logger/src/os_sensor_module.h` | `9478602` (2026-10-26) | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/sensirion_crc.h` | none, written here for 1.1.0. The CRC moved out of `sen6x.h` | | Sensirion SPS30 datasheet version 2.0 section 6.2 and SEN6x datasheet version 1.0 section 4.6 |
 | `include/embedded_sensor_codecs/sps30.h`, `tests/test_sps30.cpp` | none, written here for 1.1.0 | | Sensirion SPS30 datasheet version 2.0 (June 2023), sections 1, 2, 4 and 6. No Sensirion driver code |
+| `include/embedded_sensor_codecs/sen5x.h`, `tests/test_sen5x.cpp` | none, written here for 1.2.0 | | Sensirion SEN5x datasheet version 2 (March 2022), sections 1 to 6, the application notes "Read Mass and Number Concentrations" (11/2022) and "How to read RH/T, VOC, and NOx raw signals" (v2 D1, 03/2023). No Sensirion driver code |
+| `include/embedded_sensor_codecs/sensirion_0x69.h`, `tests/test_sensirion_0x69.cpp`, `tests/fake_sensirion_bus.h` | none, written here for 1.2.0 | | Sensirion SEN5x datasheet version 2 section 6 and SPS30 datasheet version 2.0 section 6, Bosch BMI270 datasheet revision 1.6 (March 2026) sections 5 and 6.5 for the address note |
+| `Sps30Variant`, `sps30_capabilities()`, `Sps30Identity` and `Sps30::identify()` in `sps30.h` | none, written here for 1.2.0 | | Sensirion SPS30 datasheet version 2.0 sections 4.3, 6.3.5 and 6.3.9 |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
@@ -46,8 +49,9 @@ under BSD-3-Clause. Walkthru.Earth keeps an unmodified fork at
 `sen6x.h` is a separate C++ implementation from the datasheet and takes no
 code from either, so the BSD-3-Clause terms do not apply here.
 
-`sps30.h` and `sensirion_crc.h` were written from the SPS30 and SEN6x
-datasheets in the same way and take no code from any Sensirion driver.
+`sps30.h`, `sen5x.h`, `sensirion_0x69.h` and `sensirion_crc.h` were
+written from the SPS30, SEN5x and SEN6x datasheets and application notes in
+the same way and take no code from any Sensirion driver.
 
 ## Datasheets
 
@@ -59,5 +63,7 @@ scale factors and timings. Facts are not copied code.
 | Plantower PMSA003, PMS5003T | Plantower product datasheets, 32-byte UART protocol |
 | Sensirion SEN6x | SEN6x datasheet, version 1.0, October 2026 |
 | Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
+| Sensirion SEN5x | SEN5x datasheet, version 2 (D1), March 2022. Application notes "Read Mass and Number Concentrations" (11/2022) and "How to read RH/T, VOC, and NOx raw signals" (v2 D1, 03/2023) |
+| Bosch BMI270 | BMI270 datasheet, revision 1.6, March 2026 (BST-BMI270-DS000-08), cited only for its 0x69 address and register write format |
 | Lite-On LTR-553ALS-WA | Datasheet Rev 1.0, as published by M5Stack for the CoreS3, https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/core/K128%20CoreS3/LTR-553ALS-WA.PDF |
 | Analog Devices MAX17048 | MAX17048/MAX17049 datasheet |
