@@ -19,9 +19,10 @@
 //
 // No part here has an id register, a serial number or any reply that names
 // it. Nothing read-only tells an AHT10 from an AHT20 or AHT21, or an AHT
-// from another part at 0x38 such as the FT6336U touch controller of the
-// M5Stack CoreS3. identify() therefore never names a variant. The board
-// declares it.
+// from another part at 0x38, for example an FT6336U touch controller.
+// identify() therefore never names a variant, and a scan cannot find an AHT
+// by itself. The board must declare the part explicitly with its variant
+// and pass that variant to the Aht2x constructor.
 
 #include "embedded_sensor_codecs/climate_common.h"
 #include "embedded_sensor_codecs/version.h"

@@ -472,9 +472,10 @@ public:
   // which is the one risk left. A HTU21D datasheet HPC199_3 mentions an
   // electronic id but does not give its commands, so a HTU21D that NACKs
   // step 1 is reported as WriteNack. What these writes do to a TI HDC1080 or
-  // INA219 at 0x40 is in climate_identify.h. Never call this on a bus that
-  // has a register-addressed part at 0x40 that accepts writes to register
-  // 0xFC, such as the ES7210 audio codec of the M5Stack CoreS3.
+  // INA219 at 0x40 is in climate_identify.h. Any other device at 0x40 also
+  // receives these writes, so call this only when the board says 0x40 is
+  // free. A part with a writable register 0xFC, such as an ES7210 audio
+  // codec, would take step 1 as a register write.
   [[nodiscard]] static std::expected<Sht2xIdentity, Sht2xError>
   identify(const ClimateIo &io) noexcept {
     if (!climate_io_ready(io))

@@ -11,9 +11,17 @@
 //   0x40        SHT2x, HTU21D, Si7013, Si7020, Si7021 or HDC1080
 //   0x38        AHT10, AHT20, AHT21. No helper, aht2x.h says why.
 //
-// The same addresses host other parts. A TI INA219 power monitor can be at
-// any of 0x40 to 0x4F (SBOS448G table 1), the CoreS3 ES7210 audio codec is
-// at 0x40. What each transaction does to them is written at each helper.
+// Every helper sends commands on the bus, and any other device at that
+// address receives them too. Run a helper only when the board says nothing
+// else sits at that address. The library cannot know, so the board keeps
+// its own list of reserved addresses and skips them. Examples of other parts
+// at these addresses are a TI INA219 power monitor at any of 0x40 to 0x4F
+// (SBOS448G table 1) and the ES7210 audio codec at 0x40 on one board.
+// What each transaction does to the documented neighbours is written at each
+// helper.
+//
+// A family that cannot be identified, such as AHT10, AHT20 and AHT21, has no
+// helper. The board must declare it explicitly with its variant.
 
 #include "embedded_sensor_codecs/climate_common.h"
 #include "embedded_sensor_codecs/hdc1080.h"
@@ -131,7 +139,8 @@ sht_pair(const ClimateIo &io, std::uint8_t address) noexcept {
 // only read, so the worst outcome is a failed read, which the CRC and the
 // second read catch. An SHT3x in periodic mode refuses step 1 and the
 // helper reports Unrecognized. Send Sht3x::kBreak first if the board may
-// have left it measuring. An INA219 at these addresses takes 0x36 or 0x89
+// have left it measuring. Run it only when the board says the address is
+// free of other devices. An INA219 at these addresses takes 0x36 or 0x89
 // as a pointer to no register and receives no full register write (SBOS448G
 // 8.5.6). A part present on the bus costs 4 to 8 transactions, an empty
 // address 2.
@@ -176,9 +185,9 @@ identify_0x46(const ClimateIo &io) noexcept {
 // byte, not the two a register write needs (SBOS448G 8.5.6). Its datasheet
 // does not say whether it ACKs, so it ends as Unrecognized either way.
 //
-// Do not call this on a bus where a part with writable registers answers
-// 0x40, such as the ES7210 codec on the M5Stack CoreS3 internal bus. Step 1
-// would be a register write of 0xC9 to its register 0xFC.
+// Run it only when the board says 0x40 is free of other devices. A part
+// with writable registers at 0x40 would take step 1 as a write of 0xC9 to
+// its register 0xFC. The ES7210 audio codec is one example.
 //
 // An SHT2x or Si70xx costs 4 to 6 transactions, an HDC1080 11, an empty
 // address 2.
