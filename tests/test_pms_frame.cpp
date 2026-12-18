@@ -105,7 +105,7 @@ void resynchronize() {
   plantower::Frame result{};
   plantower::Parser resync{plantower::Model::Pms5003t};
   std::vector<std::uint8_t> stream(bytes.begin(), bytes.begin() + 14);
-  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x05})
+  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x04})
     stream.push_back(byte);
   stream.insert(stream.end(), bytes.begin(), bytes.end());
   std::size_t parsed = 0, at = 0;
@@ -137,7 +137,7 @@ void bad_length_on_fresh_header() {
   const auto bytes = frame(251, 634);
   plantower::Frame result{};
   plantower::Parser parser{plantower::Model::Pms5003t};
-  std::vector<std::uint8_t> stream{0x42, 0x4d, 0x00, 0x05};
+  std::vector<std::uint8_t> stream{0x42, 0x4d, 0x00, 0x04};
   stream.insert(stream.end(), bytes.begin(), bytes.end());
   int frames = 0;
   for (std::uint8_t byte : stream)
@@ -156,7 +156,7 @@ void two_bad_headers_after_cut_frame() {
   plantower::Frame result{};
   plantower::Parser parser{plantower::Model::Pms5003t};
   std::vector<std::uint8_t> stream(bytes.begin(), bytes.begin() + 14);
-  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x05, 0x42, 0x4d, 0x00, 0x06})
+  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x04, 0x42, 0x4d, 0x00, 0x05})
     stream.push_back(byte);
   stream.insert(stream.end(), bytes.begin(), bytes.end());
   int frames = 0;
@@ -337,14 +337,16 @@ void pinned_layouts() {
   CHECK(!result->values.gt5um_per_dl);
 }
 
-// The 8-byte answer to 0xE1 and 0xE4 is kept, not returned and not a
-// failure. A bad answer checksum is a checksum failure.
+// Inside the answer window the 8-byte answer to 0xE1 and 0xE4 is kept, not
+// returned and not a failure. A bad answer checksum is a checksum failure.
+// test_pms_answer.cpp covers the window itself.
 void command_answers() {
   plantower::Parser parser{plantower::Model::Pmsa003};
   CHECK(!parser.identify().has_value() &&
         parser.identify().error() == PmsError::NoFrame);
   const auto answer = build({0xE400});
   CHECK(answer.size() == 8);
+  parser.note_command_sent(plantower::encode_sleep());
   for (const auto byte : answer)
     CHECK(!parser.push(byte).has_value());
   CHECK(parser.command_answers() == 1);
@@ -354,6 +356,7 @@ void command_answers() {
   CHECK(parser.length_failures() == 0 && parser.checksum_failures() == 0);
   auto bad = build({0xE101});
   bad[7] ^= 1;
+  parser.note_command_sent(plantower::encode_set_mode(plantower::PmsMode::Active));
   for (const auto byte : bad)
     CHECK(!parser.push(byte).has_value());
   CHECK(parser.checksum_failures() == 1 && parser.command_answers() == 1);
@@ -973,10 +976,12 @@ void error_byte_unknown_until_locked() {
 }
 
 // A rejected 40-byte candidate holding a 24-byte frame and then a whole
-// command answer. The answer is recorded on the byte that returns the frame,
-// and the partial header after it waits for the next push.
+// command answer, inside the answer window. The answer is recorded on the
+// byte that returns the frame, and the partial header after it waits for the
+// next push.
 void answer_after_recovered_frame() {
   plantower::Parser parser{};
+  parser.note_command_sent(plantower::encode_set_mode(plantower::PmsMode::Active));
   const auto inner = build({11, 12, 13, 14, 15, 16, 0, 0, 0});
   const auto answer = build({0xE101});
   CHECK(inner.size() == 24 && answer.size() == 8);

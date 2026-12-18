@@ -338,13 +338,42 @@ encode_pms_command(std::uint8_t command, std::uint8_t data_low) noexcept {
 }
 
 // The 8-byte answer to 0xE1 and 0xE4, length word 4, the command byte and
-// one data byte. Only PMS5003 PTQ3004 V1.0 Appendix B documents it. The
-// other manuals do not mention an answer.
+// one data byte. Only PMS5003 PTQ3004 V1.0 section 16 (Appendix B) item 3
+// documents it, as answer b) for 0xE1 and c) for 0xE4. The table there ties
+// the answer to the command, not to its data byte, so a wake (0xE4 with
+// data 0x01) may answer too. Item 3 a) says 0xE2 answers with a normal
+// frame. The other manuals list only that 0xE2 answer. PMS5003 V2.3, PMS5003T
+// PTQ3007 V1.1, PMS5003S V2.2, PMS5003ST V2.6, PMSA003 V2.6, PMS7003 V2.2,
+// PMS7003M V2.5 and PMS9103M PTQ3064 V1.2 each give it in Appendix B or II.
+// No manual says the sensor sends an answer on its own.
 inline constexpr std::uint16_t kAnswerLength = 4;
 struct PmsCommandAnswer {
   std::uint8_t command = 0;
   std::uint8_t data = 0;
 };
+
+// True when `command` is a well formed host frame (header and sum as the
+// encoders above build them) for 0xE1 or 0xE4 with a data byte of 0x00 or
+// 0x01, the commands PTQ3004 V1.0 section 16 item 3 says answer with 8 bytes.
+[[nodiscard]] constexpr bool
+pms_command_expects_answer(const PmsCommandFrame &command) noexcept {
+  const auto sum = static_cast<std::uint16_t>(
+      command[0] + command[1] + command[2] + command[3] + command[4]);
+  return command[0] == 0x42 && command[1] == 0x4D &&
+         (command[2] == kCommandChangeMode || command[2] == kCommandSleep) &&
+         command[4] <= 0x01 &&
+         command[5] == static_cast<std::uint8_t>(sum >> 8) &&
+         command[6] == static_cast<std::uint8_t>(sum & 0xFF);
+}
+
+// How many bytes, counted from Parser::note_command_sent(), may pass before
+// the answer's last byte. Project heuristic, no manual gives an answer
+// latency. A frame may already be on the wire when the command goes out, at
+// most kMaxFrameBytes. The sensor may send one more whole frame before it
+// acts on the command. Then come the 8 answer bytes. Every byte pushed counts,
+// noise included.
+inline constexpr std::uint16_t kAnswerWindowBytes =
+    2 * kMaxFrameBytes + 4 + kAnswerLength;
 
 // Detection of the 32-byte layout. Project heuristic, new here. No manual
 // offers a model field or command, and none of the open drivers we read
@@ -778,9 +807,10 @@ public:
 
   // Feeds one byte. Returns the frame on the byte that completes a frame with
   // a good length and checksum, and nothing on every other byte. A command
-  // answer is counted and kept in last_answer(), never returned here. When a
-  // resync completes a data frame and a whole command answer follows it in
-  // the buffer, that answer is recorded before the frame is returned. In auto
+  // answer accepted inside the answer window (see note_command_sent()) is
+  // counted and kept in last_answer(), never returned here. When a resync
+  // completes a data frame and a whole accepted answer follows it in the
+  // buffer, that answer is recorded before the frame is returned. In auto
   // mode this overload never feeds the detector, so a 32-byte frame decodes
   // words 1 to 10 only, unless an earlier push(byte, context) locked it.
   [[nodiscard]] std::optional<Frame> push(std::uint8_t byte) noexcept;
@@ -789,14 +819,55 @@ public:
   [[nodiscard]] std::optional<Frame> push(std::uint8_t byte,
                                           const PmsContext &context) noexcept;
 
+  // Tells the parser the host just wrote `command` to the sensor. When
+  // pms_command_expects_answer(command) holds, it opens the answer window.
+  // Inside it the parser accepts one 8-byte answer whose command byte is the
+  // command's, and the window closes on that answer. It also closes when
+  // kAnswerWindowBytes bytes have been pushed since this call, and an answer
+  // must have its last byte among them. A data frame does not close it,
+  // because a frame may be on the wire when the command goes out. Any other
+  // command leaves the window as it is. A second call restarts the window for
+  // the new command. Call it right after the write, once every byte received
+  // before the write has been pushed. Pinned and auto parsers follow the
+  // same rule. Keeps the counters, the evidence and any partial frame.
+  //
+  // Outside the window a length word of 4 is a length failure, as in release
+  // 1.0.0. A sensor answers only a command the host sent, so a `42 4D 00 04`
+  // seen without one is noise. Accepting it anyway would let seven noise
+  // bytes such as `42 4D 00 04 50 5F 01` use the first byte of the next real
+  // frame as their checksum and swallow that frame. A parser that never had
+  // a command noted returns the same frames and counters as release 1.0.0.
+  //
+  // A risk stays inside the window. Seven noise bytes that carry the noted
+  // command byte and whose sum ends in 0x42, `42 4D 00 04 E4 CB 02` after
+  // 0xE4 or `42 4D 00 04 E1 CE 02` after 0xE1, right before a real frame and
+  // within kAnswerWindowBytes of this call, still make a good-sum answer out
+  // of the frame's first byte. That frame is then dropped, and only
+  // command_answers() moves. The window keeps this to the bytes after a
+  // command, it does not remove it. The answer's data byte is not checked,
+  // because the manual names it ("work", "sleep") without giving its value.
+  //
+  // last_answer() keeps the command and data bytes as the sensor sent them.
+  void note_command_sent(const PmsCommandFrame &command) noexcept;
+  // True while the answer window is open.
+  [[nodiscard]] constexpr bool answer_expected() const noexcept {
+    return answer_bytes_left_ != 0;
+  }
+
   // Frames dropped for a bad checksum and for a length word the parser does
-  // not accept.
+  // not accept. A length word of 4 counts here outside the answer window,
+  // and inside it when the candidate's command byte is not the command noted.
+  // A candidate with length 4 accepted inside the window and a bad sum counts
+  // as a checksum failure and leaves the window open.
   [[nodiscard]] constexpr std::uint32_t checksum_failures() const noexcept {
     return checksum_failures_;
   }
   [[nodiscard]] constexpr std::uint32_t length_failures() const noexcept {
     return length_failures_;
   }
+  // Answers with a good sum accepted inside the answer window. At most one
+  // per note_command_sent(). Stays 0 for a parser that never had a command
+  // noted.
   [[nodiscard]] constexpr std::uint32_t command_answers() const noexcept {
     return command_answers_;
   }
@@ -825,6 +896,10 @@ public:
 private:
   [[nodiscard]] std::uint16_t word_at(std::size_t offset) const noexcept;
   [[nodiscard]] bool length_accepted(std::uint16_t length) const noexcept;
+  [[nodiscard]] bool answer_accepted() const noexcept;
+  void take_answer() noexcept;
+  [[nodiscard]] std::optional<Frame> feed(std::uint8_t byte,
+                                          const PmsContext *context) noexcept;
   [[nodiscard]] std::optional<Frame>
   try_complete(const PmsContext *context) noexcept;
   void consume(std::size_t bytes) noexcept;
@@ -840,6 +915,10 @@ private:
   std::uint32_t length_failures_ = 0;
   std::uint32_t command_answers_ = 0;
   std::optional<PmsCommandAnswer> last_answer_;
+  // The answer window. Bytes still allowed, 0 when closed, and the command
+  // byte the answer must carry.
+  std::uint16_t answer_bytes_left_ = 0;
+  std::uint8_t answer_command_ = 0;
 
   std::uint16_t last_length_ = 0; // 0 before the first frame since reset
   std::optional<std::uint8_t> last_version_;
