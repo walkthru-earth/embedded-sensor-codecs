@@ -144,7 +144,8 @@ void read_full_measurement() {
   bus.set(0x77, Bmp3xx::kRegStatus, kData);
   bus.registers[0x77][Bmp3xx::kRegErr] = 0x04;
   const Bmp3xx sensor(bus.read_only(), {.variant = Bmp3xxVariant::Bmp390,
-                                        .address = 0x77, .chip_id = 0x60,
+                                        .address = 0x77,
+                                        .chip_id = 0x60,
                                         .rev_id = {}});
   const auto calibration = sensor.read_calibration();
   CHECK(calibration && calibration->p11 == -60 && bus.reads.back().size == 21);
@@ -170,7 +171,8 @@ void bus_failures() {
   BoschFakeBus bus;
   bus.add(0x76);
   const Bmp3xx sensor(bus.read_only(), {.variant = Bmp3xxVariant::Bmp388,
-                                        .address = 0x76, .chip_id = 0x50,
+                                        .address = 0x76,
+                                        .chip_id = 0x50,
                                         .rev_id = {}});
   bus.fail_read_reg = Bmp3xx::kRegCalibration;
   CHECK(sensor.read_calibration().error() == Bmp3xxError::ReadFailed);
@@ -181,7 +183,8 @@ void bus_failures() {
   CHECK(sensor.configure({}, codecs::Bmp3xxMode::Forced).error() ==
         Bmp3xxError::WriteUnset);
   CHECK(sensor.soft_reset().error() == Bmp3xxError::WriteUnset);
-  const Bmp3xx unset({}, {.variant = Bmp3xxVariant::Bmp388, .address = 0x76,
+  const Bmp3xx unset({}, {.variant = Bmp3xxVariant::Bmp388,
+                          .address = 0x76,
                           .chip_id = 0x50,
                           .rev_id = {}});
   CHECK(unset.read_raw().error() == Bmp3xxError::IoUnset);
@@ -191,7 +194,8 @@ void configure_order() {
   BoschFakeBus bus;
   bus.add(0x76);
   const Bmp3xx sensor(bus.read_write(), {.variant = Bmp3xxVariant::Bmp390,
-                                         .address = 0x76, .chip_id = 0x60,
+                                         .address = 0x76,
+                                         .chip_id = 0x60,
                                          .rev_id = {}});
   CHECK(sensor.configure(kUltraHigh, codecs::Bmp3xxMode::Normal).has_value());
   const std::array<Write, 5> expected{

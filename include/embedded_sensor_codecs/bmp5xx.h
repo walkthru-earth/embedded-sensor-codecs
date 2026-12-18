@@ -88,14 +88,14 @@ bmp5xx_variant_name(Bmp5xxVariant variant) noexcept {
 // Why a BMP581 or BMP585 call failed. Success is the value side of
 // std::expected.
 enum class [[nodiscard]] Bmp5xxError : std::uint8_t {
-  IoUnset = 1,        // no read callback, no bus traffic at all
-  ReadFailed = 2,     // a read got a NACK, a bus error or too few bytes
-  WriteUnset = 3,     // no write callback, nothing was written
-  WriteFailed = 4,    // a write got a NACK or a bus error
-  UnknownChipId = 5,  // 0x01 holds neither 0x50 nor 0x51, 0 while booting
-  InvalidAddress = 6, // not 0x46 or 0x47, no bus traffic at all
-  OdrTooFast = 7,     // the ODR is above table 7 for these OSR settings
-  NotStandby = 8,     // configure() found the part measuring
+  IoUnset = 1,         // no read callback, no bus traffic at all
+  ReadFailed = 2,      // a read got a NACK, a bus error or too few bytes
+  WriteUnset = 3,      // no write callback, nothing was written
+  WriteFailed = 4,     // a write got a NACK or a bus error
+  UnknownChipId = 5,   // 0x01 holds neither 0x50 nor 0x51, 0 while booting
+  InvalidAddress = 6,  // not 0x46 or 0x47, no bus traffic at all
+  OdrTooFast = 7,      // the ODR is above table 7 for these OSR settings
+  NotStandby = 8,      // configure() found the part measuring
   UnknownRevision = 9, // CHIP_ID matched and REV_ID at 0x02 is not 0x32
 };
 
@@ -367,6 +367,15 @@ public:
   // file. Never call this at 0x46 on a board that may carry one.
   // CHIP_ID is 0 until the part has booted (BMP581 4.3.9), which reads as
   // UnknownChipId.
+  //
+  // UnknownRevision. Both datasheets list REV_ID 0x32 only, so a genuine
+  // part from a later silicon revision gives UnknownRevision until this
+  // header learns its value. The error carries no byte, this call drops the
+  // REV_ID it read. identify_bosch() keeps it in BoschIdBytes::reg_02. A
+  // board that knows it carries a BMP581 or BMP585 at that address names
+  // the part from its own configuration and constructs Bmp5xx directly with
+  // its variant, address and chip id and `.rev_id = {}`. Name every member,
+  // GCC's -Wmissing-field-initializers warns about one left out.
   [[nodiscard]] static std::expected<Bmp5xxIdentity, Bmp5xxError>
   identify(const BoschIo &io, std::uint8_t address) noexcept {
     if (address != kAddresses[0] && address != kAddresses[1])

@@ -230,8 +230,7 @@ struct Tca9548a {
     return true;
   }
   [[nodiscard]] codecs::BoschIo io() {
-    return{.context = this, .read =read,
-                           .write = nullptr};
+    return {.context = this, .read = read, .write = nullptr};
   }
 };
 
@@ -242,8 +241,7 @@ void switch_at_the_same_address() {
   CHECK(result.identity.error() == BoschIdentifyError::UnknownChipId);
   CHECK(result.bytes.reg_d0 == 0xD0 && result.bytes.reg_00 == 0x00);
   CHECK(tca.history.size() == 2 && tca.history[0] == 0xD0 &&
-        tca.history[1] == 0x00 &&
-        tca.control == 0x00);
+        tca.history[1] == 0x00 && tca.control == 0x00);
   // Bme280::identify() leaves channels 4, 6 and 7 on together.
   Tca9548a bmx280;
   CHECK(codecs::Bme280::identify(bmx280.io(), 0x76).error() ==

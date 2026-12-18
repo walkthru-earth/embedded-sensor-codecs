@@ -183,8 +183,7 @@ void identify_each_variant() {
         bmp585->address == 0x47 && bmp585->rev_id == 0x32);
   // CHIP_ID and then REV_ID, one byte each.
   CHECK(bus.reads.size() == 4 && bus.reads[0].reg == 0x01 &&
-        bus.reads[1].reg == 0x02 &&
-        bus.reads[0].size == 1 &&
+        bus.reads[1].reg == 0x02 && bus.reads[0].size == 1 &&
         bus.reads[1].size == 1 && bus.writes.empty());
   // A matching CHIP_ID alone names no part.
   bus.registers[0x47][0x02] = 0x00;
@@ -218,7 +217,8 @@ void read_values_and_status() {
   bus.registers[0x46][Bmp5xx::kRegIntStatus] = 0x10; // por
   bus.registers[0x46][Bmp5xx::kRegOsrEff] = 0x80;
   const Bmp5xx sensor(bus.read_only(), {.variant = Bmp5xxVariant::Bmp581,
-                                        .address = 0x46, .chip_id = 0x50,
+                                        .address = 0x46,
+                                        .chip_id = 0x50,
                                         .rev_id = {}});
   const auto values = sensor.read();
   CHECK(values && values->temperature_c == 25.0f &&
@@ -243,7 +243,8 @@ void bus_failures() {
   BoschFakeBus bus;
   bus.add(0x47);
   const Bmp5xx sensor(bus.read_only(), {.variant = Bmp5xxVariant::Bmp585,
-                                        .address = 0x47, .chip_id = 0x51,
+                                        .address = 0x47,
+                                        .chip_id = 0x51,
                                         .rev_id = {}});
   bus.fail_read_reg = Bmp5xx::kRegData;
   CHECK(sensor.read().error() == Bmp5xxError::ReadFailed);
@@ -255,7 +256,8 @@ void bus_failures() {
         Bmp5xxError::WriteUnset);
   CHECK(sensor.standby({}).error() == Bmp5xxError::WriteUnset);
   CHECK(sensor.soft_reset().error() == Bmp5xxError::WriteUnset);
-  const Bmp5xx unset({}, {.variant = Bmp5xxVariant::Bmp581, .address = 0x46,
+  const Bmp5xx unset({}, {.variant = Bmp5xxVariant::Bmp581,
+                          .address = 0x46,
                           .chip_id = 0x50,
                           .rev_id = {}});
   CHECK(unset.read_raw().error() == Bmp5xxError::IoUnset);
@@ -267,7 +269,8 @@ void configure_order() {
   bus.registers[0x47][Bmp5xx::kRegOdrConfig] = 0x70; // reset value, standby
   bus.registers[0x47][Bmp5xx::kRegDspConfig] = 0x03; // reset value
   const Bmp5xx sensor(bus.read_write(), {.variant = Bmp5xxVariant::Bmp585,
-                                         .address = 0x47, .chip_id = 0x51,
+                                         .address = 0x47,
+                                         .chip_id = 0x51,
                                          .rev_id = {}});
   CHECK(sensor.configure(kHighest, Bmp5xxMode::Normal).has_value());
   // pwr_mode is read first and DSP_CONFIG second. Then DSP_CONFIG with both
@@ -313,8 +316,7 @@ void configure_order() {
   bus.fail_read_reg = 0x30;
   CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
         Bmp5xxError::ReadFailed);
-  CHECK(
-  bus.writes.empty());
+  CHECK(bus.writes.empty());
   bus.fail_read_reg = -1;
   bus.fail_write_reg = 0x36;
   CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==

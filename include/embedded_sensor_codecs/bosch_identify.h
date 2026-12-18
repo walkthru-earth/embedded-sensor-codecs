@@ -21,7 +21,10 @@
 //
 // Revision registers, read only. The BMP390 REV_ID at 0x01 reads 0x01 at
 // reset (BMP390 4.3.2) and is reported, not checked. The BMP5xx REV_ID at
-// 0x02 reads 0x32 (BMP581 7.2, BMP585 8.2) and must match. The BMP388,
+// 0x02 reads 0x32 (BMP581 7.2, BMP585 8.2) and must match. A later silicon
+// revision gives UnknownRevision with its REV_ID in bytes.reg_02. A board
+// that knows it carries a BMP5xx there names the part from its own
+// configuration and constructs Bmp5xx directly, see bmp5xx.h. The BMP388,
 // BMx280 and BME68x datasheets list no revision register.
 //
 // The BME680 and the BME688 share 0x61 at 0xD0. variant_id at 0xF0 splits
@@ -172,12 +175,12 @@ bosch_variant_name(BoschVariant variant) noexcept {
 
 // Why identify_bosch() found no single part.
 enum class [[nodiscard]] BoschIdentifyError : std::uint8_t {
-  IoUnset = 1,        // no read callback, no bus traffic at all
-  ReadFailed = 2,     // a read got a NACK, a bus error or too few bytes
-  UnknownChipId = 3,  // no id register holds a known value
-  Ambiguous = 4,      // 0xD0 and 0x00 both hold a known id
-  UnknownVariant = 5, // 0xD0 is 0x61 and 0xF0 is neither 0x00 nor 0x01
-  InvalidAddress = 6, // not 0x46, 0x47, 0x76 or 0x77, no bus traffic at all
+  IoUnset = 1,         // no read callback, no bus traffic at all
+  ReadFailed = 2,      // a read got a NACK, a bus error or too few bytes
+  UnknownChipId = 3,   // no id register holds a known value
+  Ambiguous = 4,       // 0xD0 and 0x00 both hold a known id
+  UnknownVariant = 5,  // 0xD0 is 0x61 and 0xF0 is neither 0x00 nor 0x01
+  InvalidAddress = 6,  // not 0x46, 0x47, 0x76 or 0x77, no bus traffic at all
   UnknownRevision = 7, // BMP5xx CHIP_ID matched and REV_ID is not 0x32
 };
 
@@ -241,38 +244,38 @@ classify_bosch(std::uint8_t address, std::uint8_t d0, std::uint8_t r00,
   if ((bmx280 || bme68x) && bmp3xx)
     return std::unexpected(BoschIdentifyError::Ambiguous);
   if (bmx280)
-    return BoschIdentity{
-        .family = BoschFamily::Bme280,
-        .variant = *bmx280 == Bme280Variant::Bme280 ? BoschVariant::Bme280
-                                                    : BoschVariant::Bmp280,
-        .address = address,
-        .chip_id = d0,
-        .variant_id = std::nullopt,
-        .rev_id = std::nullopt};
+    return BoschIdentity{.family = BoschFamily::Bme280,
+                         .variant = *bmx280 == Bme280Variant::Bme280
+                                        ? BoschVariant::Bme280
+                                        : BoschVariant::Bmp280,
+                         .address = address,
+                         .chip_id = d0,
+                         .variant_id = std::nullopt,
+                         .rev_id = std::nullopt};
   if (bme68x) {
     if (!f0)
       return std::unexpected(BoschIdentifyError::UnknownVariant);
     const auto variant = Bme68x::variant_from_id(*f0);
     if (!variant)
       return std::unexpected(BoschIdentifyError::UnknownVariant);
-    return BoschIdentity{
-        .family = BoschFamily::Bme68x,
-        .variant = *variant == Bme68xVariant::Bme688 ? BoschVariant::Bme688
-                                                     : BoschVariant::Bme680,
-        .address = address,
-        .chip_id = d0,
-        .variant_id = f0,
-        .rev_id = std::nullopt};
+    return BoschIdentity{.family = BoschFamily::Bme68x,
+                         .variant = *variant == Bme68xVariant::Bme688
+                                        ? BoschVariant::Bme688
+                                        : BoschVariant::Bme680,
+                         .address = address,
+                         .chip_id = d0,
+                         .variant_id = f0,
+                         .rev_id = std::nullopt};
   }
   if (bmp3xx)
-    return BoschIdentity{
-        .family = BoschFamily::Bmp3xx,
-        .variant = *bmp3xx == Bmp3xxVariant::Bmp390 ? BoschVariant::Bmp390
-                                                    : BoschVariant::Bmp388,
-        .address = address,
-        .chip_id = r00,
-        .variant_id = std::nullopt,
-        .rev_id = std::nullopt};
+    return BoschIdentity{.family = BoschFamily::Bmp3xx,
+                         .variant = *bmp3xx == Bmp3xxVariant::Bmp390
+                                        ? BoschVariant::Bmp390
+                                        : BoschVariant::Bmp388,
+                         .address = address,
+                         .chip_id = r00,
+                         .variant_id = std::nullopt,
+                         .rev_id = std::nullopt};
   return std::unexpected(BoschIdentifyError::UnknownChipId);
 }
 
@@ -323,14 +326,14 @@ identify_bosch(const BoschIo &io, std::uint8_t address) noexcept {
       result.identity = std::unexpected(BoschIdentifyError::UnknownRevision);
       return result;
     }
-    result.identity = BoschIdentity{
-        .family = BoschFamily::Bmp5xx,
-        .variant = *variant == Bmp5xxVariant::Bmp585 ? BoschVariant::Bmp585
-                                                     : BoschVariant::Bmp581,
-        .address = address,
-        .chip_id = *result.bytes.reg_01,
-        .variant_id = std::nullopt,
-        .rev_id = result.bytes.reg_02};
+    result.identity = BoschIdentity{.family = BoschFamily::Bmp5xx,
+                                    .variant = *variant == Bmp5xxVariant::Bmp585
+                                                   ? BoschVariant::Bmp585
+                                                   : BoschVariant::Bmp581,
+                                    .address = address,
+                                    .chip_id = *result.bytes.reg_01,
+                                    .variant_id = std::nullopt,
+                                    .rev_id = result.bytes.reg_02};
     return result;
   }
   result.bytes.reg_d0 = read_one(Bme280::kRegChipId);
