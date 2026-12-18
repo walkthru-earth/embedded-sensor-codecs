@@ -1,0 +1,215 @@
+// BMP388 and BMP390 on a fake bus. The datasheets print no worked example.
+// The trim words are invented, and the expected values come from an
+// independent double precision transcription of BMP390 8.4 to 8.6, which
+// gives 25.312914 °C and 96565.08 Pa. The header computes in float as the
+// datasheet prints it.
+
+#include "embedded_sensor_codecs/bmp3xx.h"
+
+#include "bosch_fake_bus.h"
+#include "check.h"
+
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <string_view>
+#include <utility>
+
+namespace {
+namespace codecs = embedded_sensor_codecs;
+using codecs::Bmp3xx;
+using codecs::Bmp3xxError;
+using codecs::Bmp3xxVariant;
+using embedded_sensor_codecs_test::BoschFakeBus;
+using embedded_sensor_codecs_test::near;
+using Write = std::pair<std::uint8_t, std::uint8_t>;
+
+// 0x31 to 0x45. T1 27819, T2 19518, T3 -7, P1 -1268, P2 -3536, P3 35, P4 0,
+// P5 25307, P6 30616, P7 3, P8 -6, P9 2786, P10 7, P11 -60.
+constexpr std::array<std::uint8_t, 21> kTrim{
+    0xAB, 0x6C, 0x3E, 0x4C, 0xF9, 0x0C, 0xFB, 0x30, 0xF2, 0x23, 0x00,
+    0xDB, 0x62, 0x98, 0x77, 0x03, 0xFA, 0xE2, 0x0A, 0x07, 0xC4};
+// 0x03 to 0x09. STATUS with cmd_rdy, drdy_press and drdy_temp, then
+// pressure 6640640 and temperature 8516864.
+constexpr std::array<std::uint8_t, 7> kData{0x70, 0x00, 0x54, 0x65,
+                                            0x00, 0xF5, 0x81};
+
+constexpr auto kCalibration = Bmp3xx::parse_calibration(kTrim);
+static_assert(kCalibration.t1 == 27819 && kCalibration.t2 == 19518 &&
+              kCalibration.t3 == -7);
+static_assert(kCalibration.p1 == -1268 && kCalibration.p2 == -3536 &&
+              kCalibration.p3 == 35 && kCalibration.p4 == 0 &&
+              kCalibration.p5 == 25307 && kCalibration.p6 == 30616 &&
+              kCalibration.p7 == 3 && kCalibration.p8 == -6 &&
+              kCalibration.p9 == 2786 && kCalibration.p10 == 7 &&
+              kCalibration.p11 == -60);
+// Every scale is a power of two and exact in float.
+constexpr auto kCoefficients = Bmp3xx::coefficients(kCalibration);
+static_assert(kCoefficients.t1 == 27819.0f * 256.0f);
+static_assert(kCoefficients.p1 == (-1268.0f - 16384.0f) / 1048576.0f);
+static_assert(kCoefficients.p5 == 25307.0f * 8.0f);
+
+constexpr auto kRaw = Bmp3xx::parse_raw(kData);
+static_assert(kRaw.pressure == 6640640 && kRaw.temperature == 8516864);
+static_assert(kRaw.cmd_ready() && kRaw.pressure_ready() &&
+              kRaw.temperature_ready());
+
+// 3.9.2 of each datasheet. x1 and x1 give 4829 us on the BMP390 and 4939 us
+// on the BMP388, whose table 22 prints 4.82 ms.
+constexpr codecs::Bmp3xxConfig kLowPower{};
+static_assert(Bmp3xx::measurement_time_us(Bmp3xxVariant::Bmp390, kLowPower) ==
+              4829);
+static_assert(Bmp3xx::measurement_time_us(Bmp3xxVariant::Bmp388, kLowPower) ==
+              4939);
+constexpr codecs::Bmp3xxConfig kTemperatureOnly{.pressure_enabled = false};
+static_assert(Bmp3xx::measurement_time_us(Bmp3xxVariant::Bmp390,
+                                          kTemperatureOnly) == 234 + 163 + 2020);
+// Table 23 "ultra high resolution", x32 and x2, 66.42 ms typical.
+constexpr codecs::Bmp3xxConfig kUltraHigh{
+    .pressure = codecs::Bmp3xxOversampling::X32,
+    .temperature = codecs::Bmp3xxOversampling::X2,
+    .filter = codecs::Bmp3xxFilter::Coefficient3,
+    .odr = codecs::Bmp3xxOdr::Hz12p5};
+static_assert(Bmp3xx::measurement_time_us(Bmp3xxVariant::Bmp390, kUltraHigh) ==
+              234 + 392 + 32 * 2020 + 163 + 2 * 2020);
+static_assert(Bmp3xx::fastest_odr(Bmp3xxVariant::Bmp390, kUltraHigh) ==
+              codecs::Bmp3xxOdr::Hz12p5);
+static_assert(Bmp3xx::fastest_odr(Bmp3xxVariant::Bmp390, kLowPower) ==
+              codecs::Bmp3xxOdr::Hz200);
+static_assert(Bmp3xx::sampling_period_us(codecs::Bmp3xxOdr::Hz1p5) == 640000);
+static_assert(Bmp3xx::sampling_period_us(codecs::Bmp3xxOdr::Hz0p0015) ==
+              655360000);
+// press_en, temp_en, mode 11. osr_t 001, osr_p 101. odr 4. iir 010.
+static_assert(Bmp3xx::encode(kUltraHigh, codecs::Bmp3xxMode::Normal).pwr_ctrl ==
+              0x33);
+static_assert(Bmp3xx::encode(kUltraHigh, codecs::Bmp3xxMode::Forced).pwr_ctrl ==
+              0x13);
+static_assert(Bmp3xx::encode(kUltraHigh, codecs::Bmp3xxMode::Normal).osr ==
+              0x0D);
+static_assert(Bmp3xx::encode(kUltraHigh, codecs::Bmp3xxMode::Normal).odr ==
+              0x04);
+static_assert(Bmp3xx::encode(kUltraHigh, codecs::Bmp3xxMode::Normal).config ==
+              0x04);
+static_assert(Bmp3xx::encode(kTemperatureOnly, codecs::Bmp3xxMode::Sleep)
+                  .pwr_ctrl == 0x02);
+
+static_assert(codecs::bmp3xx_variant_name(Bmp3xxVariant::Bmp388) == "bmp388");
+static_assert(codecs::bmp3xx_variant_name(Bmp3xxVariant::Bmp390) == "bmp390");
+static_assert(codecs::bmp3xx_capabilities(Bmp3xxVariant::Bmp390).rev_id);
+static_assert(!codecs::bmp3xx_capabilities(Bmp3xxVariant::Bmp388).rev_id);
+static_assert(std::string_view{codecs::bmp3xx_error_name(
+                  Bmp3xxError::OdrTooFast)} == "odr-too-fast");
+
+void identify_each_variant() {
+  BoschFakeBus bus;
+  bus.add(0x76);
+  bus.add(0x77);
+  bus.registers[0x76][0x00] = 0x50;
+  bus.registers[0x77][0x00] = 0x60;
+  const auto bmp388 = Bmp3xx::identify(bus.read_only(), 0x76);
+  CHECK(bmp388 && bmp388->variant == Bmp3xxVariant::Bmp388 &&
+        bmp388->chip_id == 0x50);
+  const auto bmp390 = Bmp3xx::identify(bus.read_only(), 0x77);
+  CHECK(bmp390 && bmp390->variant == Bmp3xxVariant::Bmp390 &&
+        bmp390->address == 0x77);
+  CHECK(bus.reads.size() == 2 && bus.reads[0].reg == 0x00 &&
+        bus.reads[0].size == 1 && bus.writes.empty());
+  bus.registers[0x77][0x00] = 0x58;
+  CHECK(Bmp3xx::identify(bus.read_only(), 0x77).error() ==
+        Bmp3xxError::UnknownChipId);
+  bus.present[0x77] = false;
+  CHECK(Bmp3xx::identify(bus.read_only(), 0x77).error() ==
+        Bmp3xxError::ReadFailed);
+  CHECK(Bmp3xx::identify(bus.read_only(), 0x47).error() ==
+        Bmp3xxError::InvalidAddress);
+  CHECK(Bmp3xx::identify({}, 0x76).error() == Bmp3xxError::IoUnset);
+}
+
+void read_full_measurement() {
+  BoschFakeBus bus;
+  bus.add(0x77);
+  bus.set(0x77, Bmp3xx::kRegCalibration, kTrim);
+  bus.set(0x77, Bmp3xx::kRegStatus, kData);
+  bus.registers[0x77][Bmp3xx::kRegErr] = 0x04;
+  const Bmp3xx sensor(bus.read_only(), {.variant = Bmp3xxVariant::Bmp390,
+                                        .address = 0x77, .chip_id = 0x60});
+  const auto calibration = sensor.read_calibration();
+  CHECK(calibration && calibration->p11 == -60 && bus.reads.back().size == 21);
+  const auto values = sensor.read(Bmp3xx::coefficients(*calibration));
+  CHECK(values.has_value());
+  CHECK(bus.reads.back().reg == 0x03 && bus.reads.back().size == 7);
+  CHECK(values->temperature_c && near(*values->temperature_c, 25.312914, 1e-4));
+  CHECK(values->pressure_hpa && near(*values->pressure_hpa, 965.6508, 2e-3));
+  const auto error = sensor.read_error_register();
+  CHECK(error && *error == 0x04);
+  // A coefficient that is not finite gives no value instead of inf or NaN.
+  auto broken = Bmp3xx::coefficients(*calibration);
+  broken.t2 = std::numeric_limits<float>::infinity();
+  const auto empty = Bmp3xx::decode(broken, kRaw);
+  CHECK(!empty.temperature_c && !empty.pressure_hpa);
+  broken = Bmp3xx::coefficients(*calibration);
+  broken.p11 = std::numeric_limits<float>::max();
+  const auto no_pressure = Bmp3xx::decode(broken, kRaw);
+  CHECK(no_pressure.temperature_c && !no_pressure.pressure_hpa);
+}
+
+void bus_failures() {
+  BoschFakeBus bus;
+  bus.add(0x76);
+  const Bmp3xx sensor(bus.read_only(), {.variant = Bmp3xxVariant::Bmp388,
+                                        .address = 0x76, .chip_id = 0x50});
+  bus.fail_read_reg = Bmp3xx::kRegCalibration;
+  CHECK(sensor.read_calibration().error() == Bmp3xxError::ReadFailed);
+  bus.fail_read_reg = Bmp3xx::kRegStatus;
+  CHECK(sensor.read_raw().error() == Bmp3xxError::ReadFailed);
+  bus.fail_read_reg = Bmp3xx::kRegErr;
+  CHECK(sensor.read_error_register().error() == Bmp3xxError::ReadFailed);
+  CHECK(sensor.configure({}, codecs::Bmp3xxMode::Forced).error() ==
+        Bmp3xxError::WriteUnset);
+  CHECK(sensor.soft_reset().error() == Bmp3xxError::WriteUnset);
+  const Bmp3xx unset({}, {.variant = Bmp3xxVariant::Bmp388, .address = 0x76,
+                          .chip_id = 0x50});
+  CHECK(unset.read_raw().error() == Bmp3xxError::IoUnset);
+}
+
+void configure_order() {
+  BoschFakeBus bus;
+  bus.add(0x76);
+  const Bmp3xx sensor(bus.read_write(), {.variant = Bmp3xxVariant::Bmp390,
+                                         .address = 0x76, .chip_id = 0x60});
+  CHECK(sensor.configure(kUltraHigh, codecs::Bmp3xxMode::Normal).has_value());
+  const std::array<Write, 5> expected{
+      {{0x1B, 0x00}, {0x1C, 0x0D}, {0x1D, 0x04}, {0x1F, 0x04}, {0x1B, 0x33}}};
+  CHECK(bus.writes.size() == expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i)
+    CHECK(bus.writes[i] == expected[i]);
+  // 25 Hz is too fast for x32 and x2 in normal mode. Nothing is written.
+  bus.writes.clear();
+  auto fast = kUltraHigh;
+  fast.odr = codecs::Bmp3xxOdr::Hz25;
+  CHECK(sensor.configure(fast, codecs::Bmp3xxMode::Normal).error() ==
+        Bmp3xxError::OdrTooFast);
+  CHECK(bus.writes.empty());
+  // Forced mode ignores odr.
+  CHECK(sensor.configure(fast, codecs::Bmp3xxMode::Forced).has_value());
+  CHECK(bus.writes.back() == (Write{0x1B, 0x13}));
+  bus.writes.clear();
+  bus.fail_write_reg = 0x1C;
+  CHECK(sensor.configure(kUltraHigh, codecs::Bmp3xxMode::Normal).error() ==
+        Bmp3xxError::WriteFailed);
+  CHECK(bus.writes.size() == 2);
+  bus.fail_write_reg = -1;
+  bus.writes.clear();
+  CHECK(sensor.soft_reset().has_value());
+  CHECK(bus.writes.size() == 1 && (bus.writes[0] == Write{0x7E, 0xB6}));
+}
+
+} // namespace
+
+int main() {
+  identify_each_variant();
+  read_full_measurement();
+  bus_failures();
+  configure_order();
+  return 0;
+}

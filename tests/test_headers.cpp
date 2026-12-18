@@ -3,6 +3,12 @@
 // need exceptions, RTTI or the heap.
 
 #include "embedded_sensor_codecs/aht2x.h"
+#include "embedded_sensor_codecs/bme280.h"
+#include "embedded_sensor_codecs/bme68x.h"
+#include "embedded_sensor_codecs/bmp3xx.h"
+#include "embedded_sensor_codecs/bmp5xx.h"
+#include "embedded_sensor_codecs/bosch_common.h"
+#include "embedded_sensor_codecs/bosch_identify.h"
 #include "embedded_sensor_codecs/climate_common.h"
 #include "embedded_sensor_codecs/climate_identify.h"
 #include "embedded_sensor_codecs/ens160.h"
@@ -83,6 +89,18 @@ static_assert(codecs::climate_family_name(codecs::ClimateFamily::Sht2x) ==
 static_assert(codecs::climate_crc8(std::span<const std::uint8_t, 2>(
                                        std::array<std::uint8_t, 2>{0x68, 0x3A}),
                                    0x00) == 0x7C);
+// BMP280 3.12, 25.08 °C.
+static_assert(codecs::Bme280::compensate_temperature(
+                  {.t1 = 27504, .t2 = 26435, .t3 = -1000}, 519888)
+                  ->centi_c == 2508);
+static_assert(codecs::Bme68x::bme688_gas_resistance_ohm(512, 0) == 64000000);
+static_assert(*codecs::Bmp5xx::decode({.temperature = 0x190000,
+                                       .pressure = 0x62F340})
+                   .temperature_c == 25.0f);
+static_assert(codecs::Bmp3xx::measurement_time_us(codecs::Bmp3xxVariant::Bmp390,
+                                                  {}) == 4829);
+static_assert(codecs::classify_bosch(0x76, 0x60, 0x60, std::nullopt).error() ==
+              codecs::BoschIdentifyError::Ambiguous);
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
