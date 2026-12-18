@@ -54,7 +54,7 @@ enum class [[nodiscard]] Ltr553Error : std::uint8_t {
   WriteFailed = 4, // a setup write failed, standby was sent after it
   // identify() only. Part number and maker match, and the revision in
   // PART_ID bits 3:0 is not 0x2, the only one the datasheet lists. The
-  // bytes read stay in Ltr553IdentifyResult::bytes.
+  // I2C scan keeps the byte, see identify_ltr553() in i2c_scan.h.
   UnknownRevision = 5,
 };
 
@@ -89,18 +89,6 @@ struct Ltr553Identity {
   std::uint8_t manufacturer_id = 0; // MANUFAC_ID
 };
 
-// The id bytes identify() read, also when it failed. Empty when not read.
-struct Ltr553IdBytes {
-  std::optional<std::uint8_t> part_id;         // 0x86
-  std::optional<std::uint8_t> manufacturer_id; // 0x87
-};
-
-struct Ltr553IdentifyResult {
-  std::expected<Ltr553Identity, Ltr553Error> identity =
-      std::unexpected(Ltr553Error::IoUnset);
-  Ltr553IdBytes bytes{};
-};
-
 class Ltr553 {
 public:
   static constexpr std::uint8_t kAddress = 0x23; // 7-bit
@@ -108,6 +96,13 @@ public:
   static constexpr std::array<std::uint8_t, 1> kAddresses{kAddress};
   // VDD settling time before the first transaction, datasheet.
   static constexpr std::uint32_t kPowerUpMs = 100;
+  // The read-only id registers and their reset values, datasheet p. 13
+  // and p. 20. PART_ID holds the part number in bits 7:4 and the revision
+  // in bits 3:0.
+  static constexpr std::uint8_t kRegPartId = 0x86;
+  static constexpr std::uint8_t kRegManufacturerId = 0x87;
+  static constexpr std::uint8_t kPartId = 0x92;
+  static constexpr std::uint8_t kManufacturerId = 0x05;
   // No reading is taken this long after begin(), the first ALS conversion
   // (100 ms integration at one conversion per second) is not done before.
   static constexpr std::uint32_t kFirstResultMs = 1100;
@@ -151,7 +146,8 @@ public:
   // Reads PART_ID at 0x86 and wants part number 0x9 in bits 7:4, then
   // MANUFAC_ID at 0x87 and wants 0x05 (datasheet p. 13 and p. 20). Both
   // registers are read only. A revision other than 0x2 in bits 3:0 gives
-  // UnknownRevision, and the byte stays in `bytes`. It needs only `read`,
+  // UnknownRevision. The I2C scan reads the same registers itself when it
+  // must keep the raw byte (i2c_scan.h). It needs only `read`,
   // writes no register and leaves the mode as it was, so it may run before
   // begin() or on a part that is already measuring. It does not wait
   // kPowerUpMs, the caller does after a power on. It stops after the first
@@ -161,40 +157,27 @@ public:
   // checked against that pointer byte. An LTR-559 reads the same id bytes,
   // so a match names the LTR-553 or LTR-559 pair and never which one, see
   // Ltr553Identity.
-  [[nodiscard]] Ltr553IdentifyResult identify() const noexcept {
-    Ltr553IdentifyResult result;
+  [[nodiscard]] std::expected<Ltr553Identity, Ltr553Error>
+  identify() const noexcept {
     if (io_.read == nullptr)
-      return result;
+      return std::unexpected(Ltr553Error::IoUnset);
     std::array<std::uint8_t, 1> part{};
-    if (!read_register(kRegPartId, part)) {
-      result.identity = std::unexpected(Ltr553Error::IdReadFailed);
-      return result;
-    }
-    result.bytes.part_id = part[0];
-    if ((part[0] >> 4) != (kPartId >> 4)) {
-      result.identity = std::unexpected(Ltr553Error::WrongId);
-      return result;
-    }
+    if (!read_register(kRegPartId, part))
+      return std::unexpected(Ltr553Error::IdReadFailed);
+    if ((part[0] >> 4) != (kPartId >> 4))
+      return std::unexpected(Ltr553Error::WrongId);
     std::array<std::uint8_t, 1> maker{};
-    if (!read_register(kRegManufacturerId, maker)) {
-      result.identity = std::unexpected(Ltr553Error::IdReadFailed);
-      return result;
-    }
-    result.bytes.manufacturer_id = maker[0];
-    if (maker[0] != kManufacturerId) {
-      result.identity = std::unexpected(Ltr553Error::WrongId);
-      return result;
-    }
+    if (!read_register(kRegManufacturerId, maker))
+      return std::unexpected(Ltr553Error::IdReadFailed);
+    if (maker[0] != kManufacturerId)
+      return std::unexpected(Ltr553Error::WrongId);
     const auto revision = static_cast<std::uint8_t>(part[0] & 0x0Fu);
-    if (revision != (kPartId & 0x0Fu)) {
-      result.identity = std::unexpected(Ltr553Error::UnknownRevision);
-      return result;
-    }
-    result.identity =
-        Ltr553Identity{.part_number = static_cast<std::uint8_t>(part[0] >> 4),
-                       .revision = revision,
-                       .manufacturer_id = maker[0]};
-    return result;
+    if (revision != (kPartId & 0x0Fu))
+      return std::unexpected(Ltr553Error::UnknownRevision);
+    return Ltr553Identity{
+        .part_number = static_cast<std::uint8_t>(part[0] >> 4),
+        .revision = revision,
+        .manufacturer_id = maker[0]};
   }
 
   // A snapshot, not an average over the caller's sample interval. It never
@@ -243,13 +226,9 @@ public:
 private:
   static constexpr std::uint8_t kRegAlsControl = 0x80;
   static constexpr std::uint8_t kRegPsControl = 0x81;
-  static constexpr std::uint8_t kRegPartId = 0x86;
-  static constexpr std::uint8_t kRegManufacturerId = 0x87;
   static constexpr std::uint8_t kRegAlsData = 0x88;
   static constexpr std::uint8_t kRegStatus = 0x8c;
   static constexpr std::uint8_t kRegPsData = 0x8d;
-  static constexpr std::uint8_t kPartId = 0x92;
-  static constexpr std::uint8_t kManufacturerId = 0x05;
 
   struct Setting {
     std::uint8_t reg;

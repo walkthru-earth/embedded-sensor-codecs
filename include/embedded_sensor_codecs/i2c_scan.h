@@ -1491,12 +1491,56 @@ inline bool register_read(void *context, std::uint8_t address,
           .read = register_read,
           .write = nullptr};
 }
-[[nodiscard]] inline Ltr553Io ltr553_io(const I2cScanIo &io) noexcept {
-  return {.context = const_cast<I2cScanIo *>(&io),
-          .read = register_read,
-          .write = nullptr,
-          .delay_ms = nullptr,
-          .millis = nullptr};
+
+// The LTR553 id read of the scan. It reads and checks what
+// Ltr553::identify() reads and checks, PART_ID part number 0x9 and then
+// MANUFAC_ID 0x05, and stops at the same byte. It also keeps PART_ID, so
+// a revision other than 0x2 is reported with its byte, the way
+// identify_bosch() keeps the BMP5xx REV_ID. Read only.
+struct Ltr553ScanId {
+  std::expected<Ltr553Identity, Ltr553Error> identity =
+      std::unexpected(Ltr553Error::IoUnset);
+  std::optional<std::uint8_t> part_id; // 0x86, empty when not read
+};
+
+[[nodiscard]] inline Ltr553ScanId
+identify_ltr553(const I2cScanIo &io) noexcept {
+  Ltr553ScanId result;
+  std::array<std::uint8_t, 1> byte{};
+  const auto read_one = [&](std::uint8_t reg) -> std::optional<std::uint8_t> {
+    if (!register_read(const_cast<I2cScanIo *>(&io), Ltr553::kAddress, reg,
+                       byte))
+      return std::nullopt;
+    return byte[0];
+  };
+  result.part_id = read_one(Ltr553::kRegPartId);
+  if (!result.part_id) {
+    result.identity = std::unexpected(Ltr553Error::IdReadFailed);
+    return result;
+  }
+  if ((*result.part_id >> 4) != (Ltr553::kPartId >> 4)) {
+    result.identity = std::unexpected(Ltr553Error::WrongId);
+    return result;
+  }
+  const auto maker = read_one(Ltr553::kRegManufacturerId);
+  if (!maker) {
+    result.identity = std::unexpected(Ltr553Error::IdReadFailed);
+    return result;
+  }
+  if (*maker != Ltr553::kManufacturerId) {
+    result.identity = std::unexpected(Ltr553Error::WrongId);
+    return result;
+  }
+  const auto revision = static_cast<std::uint8_t>(*result.part_id & 0x0Fu);
+  if (revision != (Ltr553::kPartId & 0x0Fu)) {
+    result.identity = std::unexpected(Ltr553Error::UnknownRevision);
+    return result;
+  }
+  result.identity = Ltr553Identity{
+      .part_number = static_cast<std::uint8_t>(*result.part_id >> 4),
+      .revision = revision,
+      .manufacturer_id = *maker};
+  return result;
 }
 
 template <typename Text>
@@ -1781,21 +1825,20 @@ template <typename Error>
   case ScanProbe::None:
     break; // the table refuses a row with no solo helper
   case ScanProbe::Ltr553: {
-    const Ltr553 light(ltr553_io(io));
-    const auto result = light.identify();
+    const auto result = identify_ltr553(io);
     const auto error =
         result.identity ? std::optional<Ltr553Error>{} : result.identity.error();
     // A part number and maker that match name the family, also with a
     // revision the header does not know. That error stays in the detail.
     if (error && *error != Ltr553Error::UnknownRevision)
       return failed(*error == Ltr553Error::IdReadFailed &&
-                            !result.bytes.part_id
+                            !result.part_id
                         ? ScanOutcome::NoAnswer
                         : ScanOutcome::Unrecognized,
                     *error);
     auto part = found(step.address, ScanFamily::Ltr553, 0);
-    part.id = *result.bytes.part_id;
-    part.revision = static_cast<std::uint8_t>(*result.bytes.part_id & 0x0Fu);
+    part.id = *result.part_id;
+    part.revision = static_cast<std::uint8_t>(*result.part_id & 0x0Fu);
     auto answer = found_answer(part);
     answer.detail = error ? std::to_underlying(*error) : 0;
     return answer;
