@@ -14,6 +14,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -331,6 +332,66 @@ void answer_for_other_command() {
   CHECK(!parser.answer_expected());
 }
 
+// A second note_command_sent() restarts an open window. The byte count starts
+// again and the answer must carry the new command byte.
+void second_command_restarts_window() {
+  for (const auto variant : {std::optional<PmsVariant>{PmsVariant::Pmsx003},
+                             std::optional<PmsVariant>{}}) {
+    plantower::Parser parser =
+        variant ? plantower::Parser{*variant} : plantower::Parser{};
+    std::vector<plantower::Frame> frames;
+    parser.note_command_sent(plantower::encode_sleep());
+    const std::vector<std::uint8_t> noise(80, 0x00);
+    push_all(parser, noise, frames);
+    CHECK(parser.answer_expected());
+    parser.note_command_sent(
+        plantower::encode_set_mode(plantower::PmsMode::Passive));
+    // The old command's answer is refused, and its 8 bytes count.
+    push_all(parser, answer(0xE4, 0x00), frames);
+    CHECK(parser.command_answers() == 0 && parser.length_failures() == 1);
+    // 8 + 72 + 8 bytes since the second call, so the answer's last byte is
+    // byte 88 of the new window. The first window ran out long before.
+    push_all(parser, std::vector<std::uint8_t>(72, 0x00), frames);
+    CHECK(parser.answer_expected());
+    push_all(parser, answer(0xE1, 0x00), frames);
+    CHECK(parser.command_answers() == 1 && !parser.answer_expected());
+    CHECK(parser.last_answer()->command == 0xE1);
+    CHECK(parser.length_failures() == 1 && frames.empty());
+  }
+}
+
+// The risk that stays inside the window. Seven noise bytes carrying the
+// noted command byte, with a sum ending in 0x42, take a real frame's first
+// byte as their low sum byte. The answer is counted and the frame is lost.
+// pms_frame.h and the README document this.
+void noise_answer_inside_window_is_a_known_risk() {
+  for (const auto &[command, noise] :
+       {std::pair{plantower::encode_sleep(),
+                  std::vector<std::uint8_t>{0x42, 0x4d, 0x00, 0x04, 0xe4,
+                                            0xcb, 0x02}},
+        std::pair{plantower::encode_set_mode(plantower::PmsMode::Passive),
+                  std::vector<std::uint8_t>{0x42, 0x4d, 0x00, 0x04, 0xe1,
+                                            0xce, 0x02}}}) {
+    std::uint16_t sum = 0;
+    for (std::size_t index = 0; index < 6; ++index)
+      sum = static_cast<std::uint16_t>(sum + noise[index]);
+    CHECK(sum == 0x0242);
+    std::vector<std::uint8_t> stream = noise;
+    const auto real = frame(251, 634);
+    stream.insert(stream.end(), real.begin(), real.end());
+    plantower::Parser parser{};
+    parser.note_command_sent(command);
+    std::vector<plantower::Frame> frames;
+    push_all(parser, stream, frames);
+    CHECK(frames.empty() && parser.command_answers() == 1);
+    // Without the window the same bytes give the frame.
+    plantower::Parser closed{};
+    push_all(closed, stream, frames);
+    CHECK(frames.size() == 1 && closed.command_answers() == 0 &&
+          closed.length_failures() == 1);
+  }
+}
+
 // The window counts every byte pushed since note_command_sent(). An answer
 // whose last byte is byte kAnswerWindowBytes is kept. One byte later it is a
 // length failure. Noise before a header counts too.
@@ -569,6 +630,8 @@ int main() {
   answer_inside_window();
   bad_sum_answer_inside_window();
   answer_for_other_command();
+  second_command_restarts_window();
+  noise_answer_inside_window_is_a_known_risk();
   window_closes_by_bytes();
   answer_after_recovered_frame();
   matches_release_one();

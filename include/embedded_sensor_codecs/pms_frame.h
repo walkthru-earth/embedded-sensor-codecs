@@ -837,6 +837,17 @@ public:
   // bytes such as `42 4D 00 04 50 5F 01` use the first byte of the next real
   // frame as their checksum and swallow that frame. A parser that never had
   // a command noted returns the same frames and counters as release 1.0.0.
+  //
+  // A risk stays inside the window. Seven noise bytes that carry the noted
+  // command byte and whose sum ends in 0x42, `42 4D 00 04 E4 CB 02` after
+  // 0xE4 or `42 4D 00 04 E1 CE 02` after 0xE1, right before a real frame and
+  // within kAnswerWindowBytes of this call, still make a good-sum answer out
+  // of the frame's first byte. That frame is then dropped, and only
+  // command_answers() moves. The window keeps this to the bytes after a
+  // command, it does not remove it. The answer's data byte is not checked,
+  // because the manual names it ("work", "sleep") without giving its value.
+  //
+  // last_answer() keeps the command and data bytes as the sensor sent them.
   void note_command_sent(const PmsCommandFrame &command) noexcept;
   // True while the answer window is open.
   [[nodiscard]] constexpr bool answer_expected() const noexcept {
