@@ -443,7 +443,8 @@ private:
   }
 
   // Empty for NaN and the infinities, whose exponent bits are all ones.
-  [[nodiscard]] static constexpr std::optional<float> finite(std::uint32_t bits) noexcept {
+  [[nodiscard]] static constexpr std::optional<float>
+  finite(std::uint32_t bits) noexcept {
     if (((bits >> 23) & 0xFFu) == 0xFFu)
       return std::nullopt;
     return std::bit_cast<float>(bits);

@@ -451,14 +451,15 @@ public:
 
 private:
   // Value / 10 for the uint16 PM and number concentration words.
-  [[nodiscard]] static constexpr std::optional<float> pm_mass(std::uint16_t word) noexcept {
+  [[nodiscard]] static constexpr std::optional<float>
+  pm_mass(std::uint16_t word) noexcept {
     if (word == kUnknownU16)
       return std::nullopt;
     return static_cast<float>(word) / 10.0f;
   }
 
-  [[nodiscard]] static constexpr std::optional<float> scaled_i16(std::uint16_t word,
-                                                   float scale) noexcept {
+  [[nodiscard]] static constexpr std::optional<float>
+  scaled_i16(std::uint16_t word, float scale) noexcept {
     if (word == kUnknownI16)
       return std::nullopt;
     return static_cast<float>(std::bit_cast<std::int16_t>(word)) / scale;
