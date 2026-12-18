@@ -363,7 +363,8 @@ void command_answers() {
   CHECK(parser.identify().has_value());
 }
 
-// 24 and 40 byte frames name their variant from the length word alone.
+// 24 and 40 byte frames name their variant from the length word alone,
+// with or without a context.
 void auto_by_length() {
   plantower::Parser parser{};
   CHECK(parser.evidence().state == PmsDetection::Unknown);
@@ -372,7 +373,7 @@ void auto_by_length() {
   auto result = feed(parser, st);
   CHECK(result.has_value() && result->variant == PmsVariant::Pms5003st);
   CHECK(result->values.temperature_c == 25.0f);
-  CHECK(parser.evidence().state == PmsDetection::Detected);
+  CHECK(parser.evidence().state == PmsDetection::Locked);
   auto identity = parser.identify();
   CHECK(identity.has_value() && !identity->pinned &&
         identity->variant == PmsVariant::Pms5003st &&
@@ -385,139 +386,310 @@ void auto_by_length() {
   CHECK(parser.length_failures() == 0);
 }
 
-// A PMS5003T indoors. 25.1 C is more than the >2.5 um count, which no
-// six-bin sensor can send, so both six-bin layouts are ruled out.
+// ---- PmsDetector, at compile time ----
+
+using Words = std::array<std::uint16_t, 13>;
+constexpr std::int64_t kSecond = 1000000;
+constexpr std::int64_t kWake = 5 * kSecond;
+constexpr std::int64_t kSettled = kWake + 30 * kSecond;
+
+// Data words 1 to 13. `pm` makes updates distinct. Words 7 to 9 are large
+// cumulative counts.
+constexpr Words words(std::uint16_t pm, std::uint16_t gt2p5,
+                      std::uint16_t word11, std::uint16_t word12,
+                      std::uint16_t word13) {
+  return {pm,    pm,    pm,     pm,     pm,     pm,    60000,
+          20000, 8000,  gt2p5,  word11, word12, word13};
+}
+
+// `count` distinct updates after the settle time.
+constexpr void run(plantower::PmsDetector &detector, std::uint16_t count,
+                   std::uint16_t gt2p5, std::uint16_t word11,
+                   std::uint16_t word12, std::uint16_t word13,
+                   std::optional<plantower::PmsReference> reference =
+                       std::nullopt,
+                   std::uint16_t first_pm = 1) {
+  for (std::uint16_t pm = first_pm; pm < first_pm + count; ++pm)
+    detector.observe(words(pm, gt2p5, word11, word12, word13),
+                     kSettled + pm * kSecond, kWake, reference);
+}
+
+// The gates. Frames inside the 30 s after a wake, all-zero frames and
+// repeats are no update. A new wake stamp restarts.
+consteval bool gates() {
+  plantower::PmsDetector detector;
+  detector.observe(words(1, 40, 251, 634, 0x0700),
+                   kWake + 30 * kSecond - 1, kWake, std::nullopt);
+  if (detector.evidence().distinct_updates != 0)
+    return false;
+  detector.observe(Words{}, kSettled, kWake, std::nullopt);
+  detector.observe(words(1, 40, 251, 634, 0x0700), kWake - 1, kWake,
+                   std::nullopt);
+  if (detector.evidence().distinct_updates != 0)
+    return false;
+  for (int repeat = 0; repeat < 3; ++repeat)
+    detector.observe(words(1, 40, 251, 634, 0x0700), kSettled, kWake,
+                     std::nullopt);
+  if (detector.evidence().distinct_updates != 1 ||
+      detector.evidence().against_pmsx003 != 1)
+    return false;
+  detector.observe(words(2, 40, 251, 634, 0x0700), kWake * 9 + kSecond,
+                   kWake * 9, std::nullopt);
+  // The new wake dropped the evidence, and this frame is inside its 30 s.
+  return detector.evidence().distinct_updates == 0 &&
+         detector.evidence().against_pmsx003 == 0;
+}
+static_assert(gates());
+
+// A PMS5003T indoors. 25.1 C is above the >2.5 um count of 40, which no
+// six-bin sensor sends. It locks on the 20th update, not the 19th.
+consteval bool locks_pms5003t() {
+  plantower::PmsDetector detector;
+  run(detector, plantower::kLockMinimumUpdates - 1, 40, 251, 634, 0x0700);
+  if (detector.variant() ||
+      detector.evidence().state != PmsDetection::Unknown)
+    return false;
+  run(detector, 1, 40, 251, 634, 0x0700, std::nullopt, 100);
+  const auto evidence = detector.evidence();
+  return detector.variant() == PmsVariant::Pms5003t &&
+         evidence.state == PmsDetection::Locked &&
+         evidence.distinct_updates == 20 && evidence.against_pms5003t == 0 &&
+         evidence.against_pmsx003 == 20 && evidence.against_pms5003s == 20;
+}
+static_assert(locks_pms5003t());
+
+// A six-bin sensor in dusty air. 700 >5 um particles read as 70 C, version
+// 0x98 reads as 38.9 mg/m3.
+consteval bool locks_six_bin_in_dust() {
+  plantower::PmsDetector detector;
+  run(detector, 20, 3000, 700, 300, 0x9800);
+  return detector.variant() == PmsVariant::Pmsx003;
+}
+static_assert(locks_six_bin_in_dust());
+
+// A six-bin sensor in clean air stays Unknown without a reference. A
+// reference of 24 C and 45 % shows that 0.5 C and 0.1 % are not a PMS5003T.
+consteval bool clean_air_needs_reference() {
+  plantower::PmsDetector alone;
+  run(alone, 200, 20, 5, 1, 0x9800);
+  if (alone.variant() || alone.evidence().against_pms5003t != 0)
+    return false;
+  plantower::PmsDetector with_reference;
+  run(with_reference, 20, 20, 5, 1, 0x9800,
+      plantower::PmsReference{.temperature_c = 24.0f,
+                              .relative_humidity_percent = 45.0f});
+  return with_reference.variant() == PmsVariant::Pmsx003 &&
+         with_reference.evidence().reference_updates == 20 &&
+         with_reference.evidence().against_pms5003t == 20;
+}
+static_assert(clean_air_needs_reference());
+
+// A PMS5003T in hot, dry and dusty air breaks no six-bin rule. A reference
+// within 5 C and 15 % locks it, one outside does not.
+consteval bool hot_dusty_pms5003t_with_reference() {
+  plantower::PmsDetector alone;
+  run(alone, 50, 3000, 350, 250, 0x0700);
+  if (alone.variant())
+    return false;
+  plantower::PmsDetector near;
+  run(near, 20, 3000, 350, 250, 0x0700,
+      plantower::PmsReference{.temperature_c = 31.0f,
+                              .relative_humidity_percent = 37.0f});
+  plantower::PmsDetector far;
+  run(far, 20, 3000, 350, 250, 0x0700,
+      plantower::PmsReference{.temperature_c = 29.0f,
+                              .relative_humidity_percent = 25.0f});
+  return near.variant() == PmsVariant::Pms5003t && !far.variant() &&
+         far.evidence().against_pms5003t == 20;
+}
+static_assert(hot_dusty_pms5003t_with_reference());
+
+// A reference that is not finite is ignored.
+consteval bool non_finite_reference_ignored() {
+  plantower::PmsDetector detector;
+  const float nan = __builtin_nanf("");
+  run(detector, 5, 20, 5, 1, 0x9800,
+      plantower::PmsReference{.temperature_c = nan,
+                              .relative_humidity_percent = 45.0f});
+  return detector.evidence().reference_updates == 0 &&
+         detector.evidence().against_pms5003t == 0;
+}
+static_assert(non_finite_reference_ignored());
+
+// A PMS5003S whose formaldehyde crosses 256 ug/m3 changes the high byte of
+// word 13, which a version byte would not do. In dusty air that locks it.
+consteval bool locks_pms5003s() {
+  plantower::PmsDetector detector;
+  for (std::uint16_t pm = 1; pm <= 20; ++pm)
+    detector.observe(words(pm, 3000, 700, 300, pm % 2 == 0 ? 250 : 260),
+                     kSettled + pm * kSecond, kWake, std::nullopt);
+  return detector.variant() == PmsVariant::Pms5003s;
+}
+static_assert(locks_pms5003s());
+
+// Every layout contradicted is a fault, never a guess.
+consteval bool fault() {
+  plantower::PmsDetector detector;
+  run(detector, 3, 0, 700, 5, 0x9800);
+  return !detector.variant() &&
+         detector.evidence().state == PmsDetection::Fault;
+}
+static_assert(fault());
+
+// A layout with one contradiction blocks its own lock.
+consteval bool one_contradiction_blocks_lock() {
+  plantower::PmsDetector detector;
+  run(detector, 1, 3000, 700, 300, 0x9800);
+  // >5 um above >2.5 um once, against Pmsx003 and Pms5003s.
+  detector.observe(words(50, 100, 700, 300, 0x9800), kSettled + 50 * kSecond,
+                   kWake, std::nullopt);
+  run(detector, 40, 3000, 700, 300, 0x9800, std::nullopt, 100);
+  return !detector.variant() &&
+         detector.evidence().against_pmsx003 == 1 &&
+         detector.evidence().state == PmsDetection::Unknown;
+}
+static_assert(one_contradiction_blocks_lock());
+
+// After a lock, three contradictions of the locked layout return to
+// Unknown with the evidence dropped. Two do not.
+consteval bool unlock_after_three() {
+  plantower::PmsDetector detector;
+  run(detector, 20, 40, 251, 634, 0x0700);
+  if (detector.variant() != PmsVariant::Pms5003t)
+    return false;
+  // 99.0 % is fine, 150.0 % is not a humidity.
+  run(detector, 2, 40, 251, 1500, 0x0700, std::nullopt, 100);
+  if (detector.variant() != PmsVariant::Pms5003t ||
+      detector.evidence().against_lock != 2)
+    return false;
+  run(detector, 1, 40, 251, 1500, 0x0700, std::nullopt, 200);
+  return !detector.variant() &&
+         detector.evidence().state == PmsDetection::Unknown &&
+         detector.evidence().distinct_updates == 0;
+}
+static_assert(unlock_after_three());
+
+// ---- Parser in auto mode ----
+
+std::optional<plantower::Frame> feed(plantower::Parser &parser,
+                                     const std::vector<std::uint8_t> &bytes,
+                                     const plantower::PmsContext &context) {
+  for (std::size_t i = 0; i + 1 < bytes.size(); ++i)
+    CHECK(!parser.push(bytes[i], context).has_value());
+  return parser.push(bytes.back(), context);
+}
+
+// A PMS5003T through the parser. Words 11 to 13 stay empty until the lock,
+// then decode on the frame that locks it.
 void auto_detects_pms5003t() {
   plantower::Parser parser{};
-  // Stable mode repeats each value set. Repeats are one distinct frame.
-  const auto first = frame32(100, 40, 251, 634, 0x0700);
-  for (int i = 0; i < 3; ++i)
-    CHECK(feed(parser, first).has_value());
-  CHECK(parser.evidence().distinct_frames == 1);
-  CHECK(parser.evidence().against_pmsx003 == 1);
-  for (std::uint16_t pm = 101; pm < 100 + plantower::kDetectionMinimumFrames - 1;
-       ++pm) {
-    const auto result = feed(parser, frame32(pm, 40, 251, 634, 0x0700));
-    CHECK(result.has_value());
-    // Not settled yet, words 11 to 13 stay empty.
-    CHECK(!result->variant);
+  // Inside the 30 s after the wake, nothing counts.
+  auto result = feed(parser, frame32(1, 40, 251, 634, 0x0700),
+                     {.now_us = kWake + kSecond, .wake_us = kWake, .reference = std::nullopt});
+  CHECK(result.has_value() && !result->variant);
+  CHECK(parser.evidence().distinct_updates == 0);
+  for (std::uint16_t pm = 1; pm < plantower::kLockMinimumUpdates; ++pm) {
+    result = feed(parser, frame32(pm, 40, 251, 634, 0x0700),
+                  {.now_us = kSettled + pm, .wake_us = kWake, .reference = std::nullopt});
+    CHECK(result.has_value() && !result->variant);
     CHECK(!result->values.temperature_c && !result->values.gt5um_per_dl);
     CHECK(!result->values.firmware_version &&
           !result->values.formaldehyde_ug_m3);
     CHECK(result->values.gt2p5um_per_dl == 40 &&
+          result->values.gt0p3um_per_dl == 60000 &&
           result->values.pm25_ug_m3 == pm + 1);
     CHECK(result->particle_count_fields == 4 &&
           !result->has_temperature_humidity && result->firmware_version == 0);
   }
   CHECK(parser.evidence().state == PmsDetection::Unknown);
   CHECK(parser.identify().error() == PmsError::Undetermined);
-  const auto result = feed(parser, frame32(200, 40, 251, 634, 0x0700));
+  result = feed(parser, frame32(200, 40, 251, 634, 0x0700),
+                {.now_us = kSettled + 200, .wake_us = kWake, .reference = std::nullopt});
   CHECK(result.has_value() && result->variant == PmsVariant::Pms5003t);
   CHECK(result->values.temperature_c == 25.1f);
   CHECK(result->values.relative_humidity_percent == 63.4f);
   CHECK(result->values.firmware_version == 0x07);
   CHECK(!result->values.gt5um_per_dl && !result->values.formaldehyde_ug_m3);
   CHECK(result->has_temperature_humidity && result->temperature_deci_c == 251);
-  const auto evidence = parser.evidence();
-  CHECK(evidence.state == PmsDetection::Detected);
-  CHECK(evidence.distinct_frames == plantower::kDetectionMinimumFrames);
-  CHECK(evidence.against_pms5003t == 0);
-  CHECK(evidence.against_pmsx003 == plantower::kDetectionMinimumFrames);
-  CHECK(evidence.against_pms5003s == plantower::kDetectionMinimumFrames);
+  CHECK(parser.evidence().state == PmsDetection::Locked);
   const auto identity = parser.identify();
   CHECK(identity.has_value() && identity->variant == PmsVariant::Pms5003t &&
         !identity->pinned && identity->firmware_version == 0x07);
+  // A frame without a context still decodes with the lock.
+  result = feed(parser, frame32(201, 40, 251, 634, 0x0700));
+  CHECK(result.has_value() && result->variant == PmsVariant::Pms5003t);
+  // A new wake restarts detection.
+  result = feed(parser, frame32(202, 40, 251, 634, 0x0700),
+                {.now_us = kSettled * 10, .wake_us = kSettled * 9, .reference = std::nullopt});
+  CHECK(result.has_value() && !result->variant);
 }
 
-// A six-bin sensor in dusty air. More than 99 >5 um particles per 0.1 L
-// reads above 99 C, and version 0x98 reads above 2 mg/m3.
-void auto_detects_six_bin() {
+// Without a context the detector is never fed.
+void auto_without_context_never_locks() {
   plantower::Parser parser{};
   std::optional<plantower::Frame> result;
-  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
-    result = feed(parser, frame32(pm, 3000, 1200, 1100, 0x9800));
+  for (std::uint16_t pm = 1; pm < 100; ++pm)
+    result = feed(parser, frame32(pm, 40, 251, 634, 0x0700));
+  CHECK(result.has_value() && !result->variant);
+  CHECK(parser.evidence().distinct_updates == 0);
+  CHECK(parser.identify().error() == PmsError::Undetermined);
+}
+
+// A six-bin sensor in clean air, told apart by a reference. Then a fault.
+void auto_reference_and_fault() {
+  plantower::Parser parser{};
+  const plantower::PmsContext context{
+      .now_us = kSettled,
+      .wake_us = kWake,
+      .reference = plantower::PmsReference{.temperature_c = 24.0f,
+                                           .relative_humidity_percent = 45.0f}};
+  std::optional<plantower::Frame> result;
+  for (std::uint16_t pm = 1; pm <= plantower::kLockMinimumUpdates; ++pm)
+    result = feed(parser, frame32(pm, 20, 5, 1, 0x9800), context);
   CHECK(result.has_value() && result->variant == PmsVariant::Pmsx003);
-  CHECK(result->values.gt5um_per_dl == 1200 &&
-        result->values.gt10um_per_dl == 1100);
+  CHECK(result->values.gt5um_per_dl == 5 && result->values.gt10um_per_dl == 1);
   CHECK(result->values.firmware_version == 0x98 && !result->values.temperature_c);
   CHECK(result->particle_count_fields == 6);
-  CHECK(parser.identify()->variant == PmsVariant::Pmsx003);
+
+  plantower::Parser faulty{};
+  for (std::uint16_t pm = 1; pm <= 3; ++pm)
+    result = feed(faulty, frame32(pm, 0, 700, 5, 0x9800),
+                  {.now_us = kSettled, .wake_us = kWake, .reference = std::nullopt});
+  CHECK(faulty.evidence().state == PmsDetection::Fault);
+  CHECK(faulty.identify().error() == PmsError::Fault);
+  CHECK(result.has_value() && !result->variant &&
+        result->values.gt2p5um_per_dl == 0 && !result->values.gt5um_per_dl);
 }
 
-// A six-bin sensor in clean air. Its small >5 and >10 um counts read as a
-// plausible PMS5003T, so words 11 and 12 stay empty. The version word means
-// the same in both remaining layouts and decodes.
-void auto_six_bin_in_clean_air_stays_unknown() {
-  plantower::Parser parser{};
-  std::optional<plantower::Frame> result;
-  for (std::uint16_t pm = 0; pm < 50; ++pm)
-    result = feed(parser, frame32(pm, 20, 5, 1, 0x9800));
-  CHECK(result.has_value() && !result->variant);
-  CHECK(!result->values.gt5um_per_dl && !result->values.temperature_c);
-  CHECK(!result->values.formaldehyde_ug_m3);
-  CHECK(result->values.firmware_version == 0x98 && result->values.error_code == 0);
-  CHECK(result->firmware_version == 0x98);
-  const auto evidence = parser.evidence();
-  CHECK(evidence.state == PmsDetection::Unknown);
-  CHECK(evidence.against_pmsx003 == 0 && evidence.against_pms5003t == 0);
-  CHECK(evidence.against_pms5003s == 50);
-  CHECK(parser.identify().error() == PmsError::Undetermined);
-}
-
-// A PMS5003S in dusty air. Pms5003t is ruled out, so all six bins decode,
-// but word 13 stays empty because a six-bin sensor reads it otherwise.
-void auto_pms5003s_never_guessed() {
-  plantower::Parser parser{};
-  std::optional<plantower::Frame> result;
-  for (std::uint16_t pm = 0; pm < 20; ++pm)
-    result = feed(parser, frame32(pm, 3000, 1200, 1100, 40 + pm));
-  CHECK(result.has_value() && !result->variant);
-  CHECK(result->values.gt10um_per_dl == 1100);
-  CHECK(!result->values.formaldehyde_ug_m3 && !result->values.firmware_version);
-  CHECK(parser.identify().error() == PmsError::Undetermined);
-}
-
-// A frame that breaks every candidate's constraints, three times, is a
-// conflict. Words 1 to 10 still decode.
-void auto_conflict() {
-  plantower::Parser parser{};
-  std::optional<plantower::Frame> result;
-  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
-    result = feed(parser, frame32(pm, 0, 2000, 5, 0x9800));
-  CHECK(parser.evidence().state == PmsDetection::Conflict);
-  CHECK(parser.identify().error() == PmsError::Conflict);
-  CHECK(result.has_value() && !result->variant);
-  CHECK(result->values.gt2p5um_per_dl == 0 && !result->values.gt5um_per_dl);
-  CHECK(!result->values.temperature_c && !result->values.firmware_version);
-}
-
-// Two contradictions do not rule a candidate out. The third does.
-void auto_rule_out_threshold() {
-  plantower::Parser parser{};
-  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
-    static_cast<void>(feed(parser, frame32(pm, 3000, 1200, 1100,
-                                           pm < 2 ? 0x9800 : 10)));
-  CHECK(parser.evidence().against_pms5003s == 2);
-  CHECK(parser.evidence().state == PmsDetection::Unknown);
-  static_cast<void>(feed(parser, frame32(99, 3000, 1200, 1100, 0x9800)));
-  CHECK(parser.evidence().against_pms5003s == plantower::kRuleOutFrames);
-  CHECK(parser.identify()->variant == PmsVariant::Pmsx003);
-}
-
-// A new frame size forgets the 32-byte evidence, as does reset_detection().
+// A new frame size and reset_detection() both drop the evidence.
 void auto_resets() {
   plantower::Parser parser{};
-  for (std::uint16_t pm = 0; pm < plantower::kDetectionMinimumFrames; ++pm)
-    static_cast<void>(feed(parser, frame32(pm, 40, 251, 634, 0x0700)));
+  for (std::uint16_t pm = 1; pm <= plantower::kLockMinimumUpdates; ++pm)
+    static_cast<void>(feed(parser, frame32(pm, 40, 251, 634, 0x0700),
+                           {.now_us = kSettled, .wake_us = kWake, .reference = std::nullopt}));
   CHECK(parser.identify()->variant == PmsVariant::Pms5003t);
   static_cast<void>(feed(parser, build({1, 2, 3, 4, 5, 6, 0, 0, 0})));
   CHECK(parser.identify()->variant == PmsVariant::Pms3003);
-  auto result = feed(parser, frame32(1, 40, 251, 634, 0x0700));
+  auto result = feed(parser, frame32(1, 40, 251, 634, 0x0700),
+                     {.now_us = kSettled, .wake_us = kWake, .reference = std::nullopt});
   CHECK(result.has_value() && !result->variant);
-  CHECK(parser.evidence().distinct_frames == 1);
+  CHECK(parser.evidence().distinct_updates == 1);
   parser.reset_detection();
   CHECK(parser.identify().error() == PmsError::NoFrame);
-  CHECK(parser.evidence().distinct_frames == 0);
+  CHECK(parser.evidence().distinct_updates == 0);
+}
+
+// A pinned parser runs no detection, whatever the context.
+void pinned_skips_detection() {
+  plantower::Parser parser{PmsVariant::Pmsx003};
+  std::optional<plantower::Frame> result;
+  for (std::uint16_t pm = 1; pm <= 30; ++pm)
+    result = feed(parser, frame32(pm, 40, 251, 634, 0x9800),
+                  {.now_us = kSettled, .wake_us = kWake, .reference = std::nullopt});
+  CHECK(result.has_value() && result->variant == PmsVariant::Pmsx003);
+  CHECK(result->values.gt5um_per_dl == 251);
+  CHECK(parser.evidence().state == PmsDetection::Pinned);
+  CHECK(parser.evidence().distinct_updates == 0);
 }
 
 // A false header that claims 40 bytes swallows the start of a real 32-byte
@@ -552,12 +724,10 @@ int main() {
   command_answers();
   auto_by_length();
   auto_detects_pms5003t();
-  auto_detects_six_bin();
-  auto_six_bin_in_clean_air_stays_unknown();
-  auto_pms5003s_never_guessed();
-  auto_conflict();
-  auto_rule_out_threshold();
+  auto_without_context_never_locks();
+  auto_reference_and_fault();
   auto_resets();
+  pinned_skips_detection();
   resync_inside_long_frame();
   return 0;
 }

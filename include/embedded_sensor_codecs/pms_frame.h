@@ -39,7 +39,7 @@
 // size three layouts share every byte position and differ only in what data
 // words 11 to 13 mean. Data words 1 to 10 mean the same in all three. A
 // Parser built with a variant decodes that layout. A Parser built with no
-// argument detects the layout from the frames, see PmsDetection below.
+// argument detects the layout from the frames, see PmsDetector below.
 
 #include "embedded_sensor_codecs/version.h"
 
@@ -236,7 +236,8 @@ inline constexpr std::size_t kFrameBytes = 32;
 inline constexpr std::uint16_t kPayloadLength = 28;
 
 // Decoded values. Empty means the layout does not carry the quantity, or the
-// parser has not yet settled what the word means (see PmsDetection).
+// parser has not locked the layout that gives the word its meaning (see
+// PmsDetector).
 // Counts are particles above the size in 0.1 L of air, one deciliter.
 struct PmsValues {
   std::optional<std::uint16_t> pm1_cf1_ug_m3;
@@ -281,7 +282,8 @@ struct Frame {
   std::uint8_t sensor_error = 0;
 
   // The layout the values were decoded with. Empty while a parser in auto
-  // mode has not settled the 32-byte layout.
+  // mode has not locked the 32-byte layout. Words 11 to 13 then decode to
+  // nothing.
   std::optional<PmsVariant> variant;
   PmsValues values;
   // Provenance. The length word and data words 1 to data_words, as sent.
@@ -336,84 +338,253 @@ struct PmsCommandAnswer {
   std::uint8_t data = 0;
 };
 
-// Auto detection of the 32-byte layout. Project heuristic, not from a
-// manual. No manual offers a model field or command.
+// Detection of the 32-byte layout. Project heuristic, new here. No manual
+// offers a model field or command, and none of the open drivers we read
+// (PMserial, PyPMS, ESPHome pmsx003, ESPEasy P053) detects the T or S variant
+// from frame content. The rule needs bench validation with a real PMS5003T,
+// a PMS5003S and a six-bin unit before anyone relies on it.
 //
-// The parser keeps three candidates, Pmsx003, Pms5003t and Pms5003s. Each
-// frame that differs from the last counted one in data words 1 to 13 is a
-// distinct frame. Stable mode repeats each value set three times, so a
-// repeat is not new evidence. Each distinct frame is tested against these
-// constraints, and a frame that breaks one counts against the candidate.
-// - Pmsx003 and Pms5003s. The count bins are cumulative ("beyond 0.3 um",
-//   "beyond 0.5 um" and so on in every manual), so word 11 (>5 um) is at most
-//   word 10 (>2.5 um) and word 12 (>10 um) at most word 11.
-// - Pms5003t. Temperature, word 11 read signed, lies within -10 C, the
-//   lowest operating temperature, and 99 C, the top of the measuring range
-//   (PMS5003T V1.1 section 4). Humidity, word 12, is at most 100.0 %.
-// - Pms5003s. Formaldehyde, word 13, is at most 2000 ug/m3, the 0 to
-//   2 mg/m3 maximum range (PMS5003S V2.2 technical index).
-// A candidate with kRuleOutFrames such frames is ruled out. Before
-// kDetectionMinimumFrames distinct frames, or once every candidate is ruled
-// out, only words 1 to 10 decode. Otherwise a word decodes when every
-// remaining candidate gives it the same meaning. The variant is detected
-// when exactly one candidate remains.
+// The three layouts are Pmsx003 (six bins, version and error in word 13),
+// Pms5003t (four bins, temperature in word 11, humidity in word 12, version
+// and error in word 13) and Pms5003s (six bins, formaldehyde in word 13).
+// Words 1 to 10 mean the same in all three and always decode. Words 11 to 13
+// decode only once a layout is locked.
+//
+// Gates. A frame counts as a distinct update only when all of these hold.
+// - At least kWakeSettleS have passed since the caller's wake stamp. The
+//   manuals ask for 30 s of fan run before stable data.
+// - Not every data word is 0.
+// - Words 1 to 13 differ from the last distinct update. Stable mode sends
+//   each value set three times (PMS5003T V1.1 section 7).
+// A wake stamp other than the last one seen restarts detection, so the rule
+// runs again after every wake.
+//
+// Each distinct update adds at most one contradiction per layout.
+// - Pmsx003 and Pms5003s. Word 11 (>5 um) above word 10 (>2.5 um), or word
+//   12 (>10 um) above word 11. Every manual defines the bins as particles
+//   "beyond" a size, so they never grow with the size. No manual states this
+//   as a guarantee.
+// - Pmsx003 and Pms5003t. The high byte of word 13 differs from the last
+//   distinct update. Both layouts put the firmware version there, and a
+//   version should not change while the sensor runs. That is an inference,
+//   no manual says it.
+// - Pms5003t. Word 11 read signed outside -100 to 600, the -10 to 60 C
+//   operating range, or word 12 above 1000, which is 100.0 % (PMS5003T V1.1
+//   section 4).
+// - Pms5003s. Word 13 above 2000, the 0 to 2 mg/m3 maximum range in ug/m3
+//   (PMS5003S V2.2 technical index).
+// - With a reference. A caller may pass a trusted temperature and humidity
+//   from another sensor on the same Thing. When word 11 / 10 is within
+//   kReferenceToleranceC of the reference temperature and word 12 / 10 within
+//   kReferenceTolerancePercent of the reference humidity, the update counts
+//   against Pmsx003 and Pms5003s. When either is outside, it counts against
+//   Pms5003t. This is how a six-bin sensor in clean air is told from a
+//   PMS5003T. The tolerances are a project heuristic. They start from the
+//   PMS5003T consistency of 1.5 C and 3 % (V1.1 section 4) and add room for
+//   the heat of the sensor's own fan and laser and for where the reference
+//   sits.
+//
+// Decision.
+// - Lock a layout when it has 0 contradictions, both others have at least
+//   kRuleOutContradictions, and at least kLockMinimumUpdates distinct updates
+//   were seen.
+// - Fault when all three have at least kRuleOutContradictions.
+// - Otherwise Unknown, and words 11 to 13 stay empty.
+// - After a lock, kRuleOutContradictions contradictions of the locked layout
+//   drop all evidence and return to Unknown.
 //
 // What the rule cannot guarantee.
-// - It never names the model within Pmsx003.
-// - It never detects a PMS5003S. Its words 1 to 12 mean the same as on a
-//   six-bin sensor, and no documented constraint on the version and error
-//   word can fail, so Pmsx003 is never ruled out while Pms5003s stands. Once
-//   Pms5003t is ruled out, all six count bins decode and word 13 stays
-//   empty. Pin Pms5003s to read formaldehyde.
-// - It rests on the bins being cumulative, which follows from the manuals'
-//   wording but which no manual states as a guarantee, and on the ranges in
-//   the manuals. A clone or a faulty sensor that breaks them can be ruled
-//   out wrongly. It then reaches Conflict, or in the worst case a wrong
-//   variant.
-// - A six-bin sensor in clean air sends small counts in words 11 and 12,
-//   which read as a plausible 0 to 2 C and 0 to 2 % for Pms5003t. Nothing
-//   rules Pms5003t out then, so words 11 and 12 stay empty until the air
-//   carries more than 99 >5 um particles per 0.1 L (word 11 above 990) or
-//   more than 1000 >10 um particles, or forever. Pin the variant when the
-//   board knows it.
-// - A PMS5003T in hot, dry and dusty air, where word 10 is at least 10 x
-//   the temperature and the humidity in % is at most the temperature in C,
-//   breaks no six-bin constraint. Detection waits until conditions change.
-// - A six-bin sensor whose word 13 is below 2001 (the V2.3 manual calls
-//   that word reserved, so an old unit may send 0) cannot be told from a
-//   PMS5003S. Word 13 then stays empty.
-// - The parser does not know time. Frames sent during the warm-up after a
-//   wake count like any other. The constraints hold for any frame a sensor
-//   of that layout can send, so this costs nothing unless a sensor breaks
-//   them while warming. Call reset_detection() after a swap or a rewake
-//   if a different sensor may be attached.
-inline constexpr std::uint8_t kRuleOutFrames = 3;
-inline constexpr std::uint32_t kDetectionMinimumFrames = 10;
+// - It never names the model within Pmsx003. PMS1003, PMS5003, PMS7003,
+//   PMS7003M, PMSA003 and PMS9103M send the same frame.
+// - Without a reference, a six-bin sensor in clean air is never locked.
+//   Its small >5 and >10 um counts read as a plausible 0 to 2 C and 0 to 2 %,
+//   so nothing contradicts Pms5003t.
+// - A PMS5003T in hot, dry and dusty air, where the >2.5 um count is at least
+//   10 x the temperature and the humidity in % is at most the temperature in
+//   C, contradicts neither six-bin layout. Without a reference the lock waits.
+// - A six-bin sensor that sends 0 in word 13 (V2.3 calls it reserved) and a
+//   PMS5003S reading 0 formaldehyde look the same. Neither locks.
+// - A PMS5003S locks only after its formaldehyde crosses a multiple of
+//   256 ug/m3 three times, the only documented way to contradict Pmsx003.
+// - A clone or a faulty sensor that breaks the assumptions above can be
+//   locked wrongly. The explicit variant pin stays the override.
+// - A layout with 1 or 2 contradictions blocks its own lock until the next
+//   wake or reset(), even if the contradictions came from a corrupted frame
+//   that passed the 16-bit sum.
+inline constexpr std::uint8_t kRuleOutContradictions = 3;
+inline constexpr std::uint32_t kLockMinimumUpdates = 20;
 inline constexpr std::int16_t kTemperatureMinDeciC = -100;
-inline constexpr std::int16_t kTemperatureMaxDeciC = 990;
+inline constexpr std::int16_t kTemperatureMaxDeciC = 600;
 inline constexpr std::uint16_t kHumidityMaxDeciPercent = 1000;
 inline constexpr std::uint16_t kFormaldehydeMaxUgM3 = 2000;
+inline constexpr float kReferenceToleranceC = 5.0f;
+inline constexpr float kReferenceTolerancePercent = 15.0f;
 
 enum class PmsDetection : std::uint8_t {
-  Pinned = 1,   // built with a variant, no detection runs
-  Unknown = 2,  // no frame yet, or the 32-byte layout is not settled
-  Detected = 3, // one variant, from the length word or the rule above
-  Conflict = 4, // every 32-byte candidate is ruled out
+  Pinned = 1,  // built with a variant, no detection runs
+  Unknown = 2, // no frame yet, or the 32-byte layout is not locked
+  Locked = 3,  // one layout, from the length word or the rule above
+  Fault = 4,   // every 32-byte layout is contradicted
 };
 
+// A trusted reading from another sensor on the same Thing, taken close to
+// the frame. The caller decides what is trusted and fresh.
+struct PmsReference {
+  float temperature_c = 0.0f;
+  float relative_humidity_percent = 0.0f;
+};
+
+// The state and the counts behind it, for a board to store with its rows.
 struct PmsEvidence {
   PmsDetection state = PmsDetection::Unknown;
-  std::uint32_t distinct_frames = 0; // 32-byte frames since the last reset
-  // Frames that broke a constraint of each candidate, saturated at 255.
+  std::uint32_t distinct_updates = 0; // since the last wake or reset
+  // Contradictions per layout, saturated at 255.
   std::uint8_t against_pmsx003 = 0;
   std::uint8_t against_pms5003t = 0;
   std::uint8_t against_pms5003s = 0;
+  // Contradictions of the locked layout since the lock.
+  std::uint8_t against_lock = 0;
+  // Distinct updates that were compared with a reference.
+  std::uint32_t reference_updates = 0;
+};
+
+// The detector on its own, constexpr, so its rule can be tested at compile
+// time. Parser in auto mode runs one.
+class PmsDetector {
+public:
+  static constexpr std::array<PmsVariant, 3> kLayouts{
+      PmsVariant::Pmsx003, PmsVariant::Pms5003t, PmsVariant::Pms5003s};
+
+  // Data words 1 to 13 of a checksum-valid 32-byte frame, the caller's
+  // monotonic clock and the wake stamp of the sensor, both in microseconds.
+  constexpr void observe(std::span<const std::uint16_t, 13> words,
+                         std::int64_t now_us, std::int64_t wake_us,
+                         std::optional<PmsReference> reference) noexcept {
+    if (!wake_us_ || *wake_us_ != wake_us) {
+      reset();
+      wake_us_ = wake_us;
+    }
+    if (now_us < wake_us ||
+        static_cast<std::uint64_t>(now_us) - static_cast<std::uint64_t>(wake_us) <
+            std::uint64_t{kWakeSettleS} * 1000000U)
+      return;
+    bool all_zero = true;
+    for (const auto word : words)
+      all_zero = all_zero && word == 0;
+    if (all_zero)
+      return;
+    if (distinct_ != 0) {
+      bool same = true;
+      for (std::size_t index = 0; index < words.size(); ++index)
+        same = same && words[index] == last_[index];
+      if (same)
+        return;
+    }
+    const bool version_changed =
+        distinct_ != 0 && (words[12] >> 8) != (last_[12] >> 8);
+    for (std::size_t index = 0; index < words.size(); ++index)
+      last_[index] = words[index];
+    if (distinct_ != 0xFFFFFFFFU)
+      ++distinct_;
+
+    std::array<bool, 3> contradicted{};
+    const std::uint16_t gt2p5 = words[9];
+    const std::uint16_t word11 = words[10];
+    const std::uint16_t word12 = words[11];
+    const std::uint16_t word13 = words[12];
+    if (word11 > gt2p5 || word12 > word11)
+      contradicted[0] = contradicted[2] = true;
+    if (version_changed)
+      contradicted[0] = contradicted[1] = true;
+    const auto temperature = static_cast<std::int16_t>(word11);
+    if (temperature < kTemperatureMinDeciC ||
+        temperature > kTemperatureMaxDeciC || word12 > kHumidityMaxDeciPercent)
+      contradicted[1] = true;
+    if (word13 > kFormaldehydeMaxUgM3)
+      contradicted[2] = true;
+    if (reference && finite(reference->temperature_c) &&
+        finite(reference->relative_humidity_percent)) {
+      if (reference_updates_ != 0xFFFFFFFFU)
+        ++reference_updates_;
+      const float t_c = static_cast<float>(temperature) / 10.0f;
+      const float rh_percent = static_cast<float>(word12) / 10.0f;
+      if (distance(t_c, reference->temperature_c) <= kReferenceToleranceC &&
+          distance(rh_percent, reference->relative_humidity_percent) <=
+              kReferenceTolerancePercent)
+        contradicted[0] = contradicted[2] = true;
+      else
+        contradicted[1] = true;
+    }
+    for (std::size_t index = 0; index < contradicted.size(); ++index)
+      if (contradicted[index] && against_[index] != 0xFF)
+        ++against_[index];
+
+    if (locked_) {
+      if (contradicted[*locked_] && ++against_lock_ >= kRuleOutContradictions) {
+        const auto wake = wake_us_;
+        reset();
+        wake_us_ = wake;
+      }
+      return;
+    }
+    if (distinct_ < kLockMinimumUpdates)
+      return;
+    for (std::size_t index = 0; index < against_.size(); ++index) {
+      bool others_out = true;
+      for (std::size_t other = 0; other < against_.size(); ++other)
+        if (other != index)
+          others_out = others_out && against_[other] >= kRuleOutContradictions;
+      if (against_[index] == 0 && others_out)
+        locked_ = index;
+    }
+  }
+
+  // The locked layout, or empty while Unknown or Fault.
+  [[nodiscard]] constexpr std::optional<PmsVariant> variant() const noexcept {
+    if (!locked_)
+      return std::nullopt;
+    return kLayouts[*locked_];
+  }
+
+  [[nodiscard]] constexpr PmsEvidence evidence() const noexcept {
+    bool fault = !locked_;
+    for (const auto count : against_)
+      fault = fault && count >= kRuleOutContradictions;
+    return {.state = locked_ ? PmsDetection::Locked
+                     : fault ? PmsDetection::Fault
+                             : PmsDetection::Unknown,
+            .distinct_updates = distinct_,
+            .against_pmsx003 = against_[0],
+            .against_pms5003t = against_[1],
+            .against_pms5003s = against_[2],
+            .against_lock = against_lock_,
+            .reference_updates = reference_updates_};
+  }
+
+  // Drops all evidence and the wake stamp.
+  constexpr void reset() noexcept { *this = PmsDetector{}; }
+
+private:
+  [[nodiscard]] static constexpr bool finite(float value) noexcept {
+    return value == value && value > -1.0e30f && value < 1.0e30f;
+  }
+  [[nodiscard]] static constexpr float distance(float a, float b) noexcept {
+    return a > b ? a - b : b - a;
+  }
+
+  std::optional<std::int64_t> wake_us_;
+  std::array<std::uint16_t, 13> last_{};
+  std::uint32_t distinct_ = 0;
+  std::uint32_t reference_updates_ = 0;
+  std::array<std::uint8_t, 3> against_{};
+  std::optional<std::size_t> locked_;
+  std::uint8_t against_lock_ = 0;
 };
 
 enum class [[nodiscard]] PmsError : std::uint8_t {
   NoFrame = 1,      // no checksum-valid frame since construction or reset
-  Undetermined = 2, // the 32-byte layout is not settled yet
-  Conflict = 3,     // every 32-byte candidate is ruled out
+  Undetermined = 2, // the 32-byte layout is not locked
+  Fault = 3,        // every 32-byte layout is contradicted
 };
 
 struct PmsIdentity {
@@ -422,15 +593,27 @@ struct PmsIdentity {
   std::optional<std::uint8_t> firmware_version; // from the latest frame
 };
 
+// What auto mode needs besides the bytes. The caller's monotonic clock, the
+// sensor's last wake (boot, a wake command or the rewake after a silence in
+// pms_status.h), and an optional trusted reference.
+struct PmsContext {
+  std::int64_t now_us = 0;
+  std::int64_t wake_us = 0;
+  std::optional<PmsReference> reference;
+};
+
 // Streaming parser. It takes split and concatenated frames, skips noise
 // before a header, and resynchronizes on the next header after a bad length
 // or checksum. No heap.
 class Parser {
 public:
-  // Auto mode. Accepts every frame size and detects the layout.
+  // Auto mode. Accepts every frame size. The 24 and 40-byte layouts lock from
+  // the length word. The 32-byte layout locks through PmsDetector, fed only
+  // by push(byte, context), because the rule needs the time since the wake.
   constexpr Parser() noexcept = default;
-  // Pinned mode. Accepts only the variant's frame size and decodes its
-  // layout. Frames of another size count as length failures.
+  // Pinned mode, the override. Accepts only the variant's frame size,
+  // decodes its layout and runs no detection. Frames of another size count
+  // as length failures.
   explicit constexpr Parser(PmsVariant variant) noexcept : pinned_(variant) {}
   explicit constexpr Parser(Model model) noexcept
       : pinned_(model == Model::Pms5003t ? PmsVariant::Pms5003t
@@ -438,8 +621,14 @@ public:
 
   // Feeds one byte. Returns the frame on the byte that completes a frame with
   // a good length and checksum, and nothing on every other byte. A command
-  // answer is counted and kept in last_answer(), never returned here.
+  // answer is counted and kept in last_answer(), never returned here. In auto
+  // mode this overload never feeds the detector, so a 32-byte frame decodes
+  // words 1 to 10 only, unless an earlier push(byte, context) locked it.
   [[nodiscard]] std::optional<Frame> push(std::uint8_t byte) noexcept;
+  // The same, and in auto mode each 32-byte frame goes to the detector before
+  // it is decoded.
+  [[nodiscard]] std::optional<Frame> push(std::uint8_t byte,
+                                          const PmsContext &context) noexcept;
 
   // Frames dropped for a bad checksum and for a length word the parser does
   // not accept.
@@ -468,12 +657,10 @@ public:
 private:
   [[nodiscard]] std::uint16_t word_at(std::size_t offset) const noexcept;
   [[nodiscard]] bool length_accepted(std::uint16_t length) const noexcept;
-  [[nodiscard]] std::optional<Frame> try_complete() noexcept;
+  [[nodiscard]] std::optional<Frame>
+  try_complete(const PmsContext *context) noexcept;
   void consume(std::size_t bytes) noexcept;
-  void resynchronize() noexcept;
   void shift_to_next_header() noexcept;
-  void observe_32_byte(std::span<const std::uint16_t, 13> words) noexcept;
-  [[nodiscard]] std::uint8_t candidates() const noexcept;
   [[nodiscard]] Frame decode(std::uint16_t length) const noexcept;
 
   std::optional<PmsVariant> pinned_;
@@ -484,12 +671,9 @@ private:
   std::uint32_t command_answers_ = 0;
   std::optional<PmsCommandAnswer> last_answer_;
 
-  // Detection state, auto mode only.
   std::uint16_t last_length_ = 0; // 0 before the first frame since reset
   std::optional<std::uint8_t> last_version_;
-  std::uint32_t distinct_frames_ = 0;
-  std::array<std::uint8_t, 3> against_{}; // Pmsx003, Pms5003t, Pms5003s
-  std::array<std::uint16_t, 13> last_words_{};
+  PmsDetector detector_;
 };
 
 } // namespace embedded_sensor_codecs::plantower

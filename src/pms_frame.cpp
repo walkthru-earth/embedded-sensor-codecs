@@ -8,46 +8,9 @@ namespace embedded_sensor_codecs::plantower {
 
 namespace {
 
-// The 32-byte candidates in the order of Parser::against_.
-constexpr std::array<PmsVariant, 3> k32ByteCandidates{
-    PmsVariant::Pmsx003, PmsVariant::Pms5003t, PmsVariant::Pms5003s};
-constexpr std::uint8_t kAllCandidates = 0b111;
-
 [[nodiscard]] constexpr PmsLayout layout_of(PmsVariant variant) noexcept {
   // The table is in enum order, checked by layouts_consistent().
   return kPmsLayouts[std::to_underlying(variant) - 1];
-}
-
-// The layouts a decode may assume, at most three.
-struct LayoutSet {
-  std::array<PmsLayout, 3> layouts{};
-  std::size_t size = 0;
-};
-
-// The data word that every layout in the set uses for one quantity, or
-// kNoWord when they disagree or none carries it.
-template <typename WordOf>
-[[nodiscard]] constexpr std::uint8_t agreed_word(const LayoutSet &set,
-                                                 WordOf word_of) noexcept {
-  if (set.size == 0)
-    return kNoWord;
-  const std::uint8_t first = word_of(set.layouts[0]);
-  for (std::size_t index = 1; index < set.size; ++index)
-    if (word_of(set.layouts[index]) != first)
-      return kNoWord;
-  return first;
-}
-
-[[nodiscard]] constexpr std::uint8_t count_word(const PmsLayout &layout,
-                                                std::uint8_t bin) noexcept {
-  return bin < layout.count_bins
-             ? static_cast<std::uint8_t>(kFirstCountWord + bin)
-             : kNoWord;
-}
-
-void bump(std::uint8_t &count) noexcept {
-  if (count != 0xFF)
-    ++count;
 }
 
 } // namespace
@@ -100,7 +63,15 @@ std::optional<Frame> Parser::push(std::uint8_t byte) noexcept {
   if (used_ == 0 && byte != 0x42)
     return std::nullopt;
   buffer_[used_++] = byte;
-  return try_complete();
+  return try_complete(nullptr);
+}
+
+std::optional<Frame> Parser::push(std::uint8_t byte,
+                                  const PmsContext &context) noexcept {
+  if (used_ == 0 && byte != 0x42)
+    return std::nullopt;
+  buffer_[used_++] = byte;
+  return try_complete(&context);
 }
 
 // Works on the front of the buffer until it needs more bytes or completes a
@@ -109,7 +80,7 @@ std::optional<Frame> Parser::push(std::uint8_t byte) noexcept {
 // its length word or a whole frame, so the checks run again after each move.
 // The buffer never holds more than kMaxFrameBytes, because a frame is
 // handled as soon as its last byte is in.
-std::optional<Frame> Parser::try_complete() noexcept {
+std::optional<Frame> Parser::try_complete(const PmsContext *context) noexcept {
   for (;;) {
     if (used_ == 0)
       return std::nullopt;
@@ -153,12 +124,13 @@ std::optional<Frame> Parser::try_complete() noexcept {
     if (!pinned_) {
       // A new frame size means a different sensor.
       if (last_length_ != 0 && last_length_ != length)
-        reset_detection();
-      if (length == kPayloadLength) {
+        detector_.reset();
+      if (length == kPayloadLength && context != nullptr) {
         std::array<std::uint16_t, 13> words{};
         for (std::size_t index = 0; index < words.size(); ++index)
           words[index] = word_at(4 + 2 * index);
-        observe_32_byte(words);
+        detector_.observe(words, context->now_us, context->wake_us,
+                          context->reference);
       }
     }
     last_length_ = length;
@@ -169,57 +141,18 @@ std::optional<Frame> Parser::try_complete() noexcept {
   }
 }
 
-void Parser::observe_32_byte(
-    std::span<const std::uint16_t, 13> words) noexcept {
-  if (distinct_frames_ != 0 &&
-      std::ranges::equal(words, last_words_))
-    return;
-  std::ranges::copy(words, last_words_.begin());
-  if (distinct_frames_ != 0xFFFFFFFFU)
-    ++distinct_frames_;
-  const std::uint16_t gt2p5 = words[9];
-  const std::uint16_t word11 = words[10];
-  const std::uint16_t word12 = words[11];
-  const std::uint16_t word13 = words[12];
-  // Cumulative bins, the >5 um count at most the >2.5 um count and the
-  // >10 um count at most the >5 um count. Both six-bin layouts.
-  if (word11 > gt2p5 || word12 > word11) {
-    bump(against_[0]);
-    bump(against_[2]);
-  }
-  const auto temperature = static_cast<std::int16_t>(word11);
-  if (temperature < kTemperatureMinDeciC ||
-      temperature > kTemperatureMaxDeciC || word12 > kHumidityMaxDeciPercent)
-    bump(against_[1]);
-  if (word13 > kFormaldehydeMaxUgM3)
-    bump(against_[2]);
-}
-
-std::uint8_t Parser::candidates() const noexcept {
-  std::uint8_t mask = 0;
-  for (std::size_t index = 0; index < against_.size(); ++index)
-    if (against_[index] < kRuleOutFrames)
-      mask = static_cast<std::uint8_t>(mask | (1U << index));
-  return mask;
-}
-
 Frame Parser::decode(std::uint16_t length) const noexcept {
-  LayoutSet set{};
+  // The layout to decode with. Empty for a 32-byte frame in auto mode while
+  // the detector has no lock, and then only words 1 to 10 decode.
+  std::optional<PmsLayout> layout;
   if (pinned_) {
-    set.layouts[set.size++] = layout_of(*pinned_);
+    layout = layout_of(*pinned_);
   } else if (length != kPayloadLength) {
-    for (const auto &layout : kPmsLayouts)
-      if (layout.length == length)
-        set.layouts[set.size++] = layout;
-  } else {
-    const std::uint8_t remaining = candidates();
-    const std::uint8_t usable =
-        distinct_frames_ < kDetectionMinimumFrames || remaining == 0
-            ? kAllCandidates
-            : remaining;
-    for (std::size_t index = 0; index < k32ByteCandidates.size(); ++index)
-      if ((usable & (1U << index)) != 0)
-        set.layouts[set.size++] = layout_of(k32ByteCandidates[index]);
+    for (const auto &candidate : kPmsLayouts)
+      if (candidate.length == length)
+        layout = candidate;
+  } else if (const auto locked = detector_.variant()) {
+    layout = layout_of(*locked);
   }
 
   Frame frame{};
@@ -227,10 +160,10 @@ Frame Parser::decode(std::uint16_t length) const noexcept {
   frame.data_words = static_cast<std::uint8_t>((length - 2) / 2);
   for (std::size_t index = 0; index < frame.data_words; ++index)
     frame.words[index] = word_at(4 + 2 * index);
-  if (set.size == 1)
-    frame.variant = set.layouts[0].variant;
+  if (layout)
+    frame.variant = layout->variant;
 
-  // Data word n, 1-based, when every layout agrees on it.
+  // Data word n, 1-based, or nothing for kNoWord.
   const auto word = [&frame](std::uint8_t number) -> std::optional<std::uint16_t> {
     if (number == kNoWord)
       return std::nullopt;
@@ -245,24 +178,21 @@ Frame Parser::decode(std::uint16_t length) const noexcept {
   values.pm25_ug_m3 = frame.words[4];
   values.pm10_ug_m3 = frame.words[5];
   std::array<std::optional<std::uint16_t>, kCountBins> counts{};
-  for (std::uint8_t bin = 0; bin < kCountBins; ++bin)
-    counts[bin] = word(agreed_word(set, [bin](const PmsLayout &layout) {
-      return count_word(layout, bin);
-    }));
+  // Without a lock the first four bins still decode. Data words 7 to 10 are
+  // the >0.3 to >2.5 um counts in all three 32-byte layouts.
+  const std::uint8_t bins = layout ? layout->count_bins : 4;
+  for (std::uint8_t bin = 0; bin < bins; ++bin)
+    counts[bin] = frame.words[kFirstCountWord - 1U + bin];
   values.gt0p3um_per_dl = counts[0];
   values.gt0p5um_per_dl = counts[1];
   values.gt1um_per_dl = counts[2];
   values.gt2p5um_per_dl = counts[3];
   values.gt5um_per_dl = counts[4];
   values.gt10um_per_dl = counts[5];
-  values.formaldehyde_ug_m3 = word(agreed_word(
-      set, [](const PmsLayout &layout) { return layout.formaldehyde_word; }));
-  const auto temperature = word(agreed_word(
-      set, [](const PmsLayout &layout) { return layout.temperature_word; }));
-  const auto humidity = word(agreed_word(
-      set, [](const PmsLayout &layout) { return layout.humidity_word; }));
-  const auto version_error = word(agreed_word(
-      set, [](const PmsLayout &layout) { return layout.version_error_word; }));
+  values.formaldehyde_ug_m3 = word(layout ? layout->formaldehyde_word : kNoWord);
+  const auto temperature = word(layout ? layout->temperature_word : kNoWord);
+  const auto humidity = word(layout ? layout->humidity_word : kNoWord);
+  const auto version_error = word(layout ? layout->version_error_word : kNoWord);
   if (temperature)
     values.temperature_c =
         static_cast<float>(static_cast<std::int16_t>(*temperature)) / 10.0f;
@@ -297,60 +227,40 @@ Frame Parser::decode(std::uint16_t length) const noexcept {
 }
 
 PmsEvidence Parser::evidence() const noexcept {
-  PmsEvidence result{.state = PmsDetection::Unknown,
-                     .distinct_frames = distinct_frames_,
-                     .against_pmsx003 = against_[0],
-                     .against_pms5003t = against_[1],
-                     .against_pms5003s = against_[2]};
-  if (pinned_) {
-    result.state = PmsDetection::Pinned;
-  } else if (last_length_ != 0 && last_length_ != kPayloadLength) {
-    result.state = PmsDetection::Detected;
-  } else if (last_length_ == kPayloadLength) {
-    const std::uint8_t remaining = candidates();
-    if (remaining == 0)
-      result.state = PmsDetection::Conflict;
-    else if (distinct_frames_ >= kDetectionMinimumFrames &&
-             (remaining & (remaining - 1)) == 0)
-      result.state = PmsDetection::Detected;
-  }
-  return result;
+  if (pinned_)
+    return {.state = PmsDetection::Pinned};
+  if (last_length_ == 0)
+    return {.state = PmsDetection::Unknown};
+  if (last_length_ != kPayloadLength)
+    return {.state = PmsDetection::Locked};
+  return detector_.evidence();
 }
 
 std::expected<PmsIdentity, PmsError> Parser::identify() const noexcept {
   if (last_length_ == 0)
     return std::unexpected(PmsError::NoFrame);
-  if (pinned_)
-    return PmsIdentity{.variant = *pinned_,
-                       .pinned = true,
-                       .firmware_version = last_version_};
-  if (last_length_ != kPayloadLength) {
+  std::optional<PmsVariant> variant = pinned_;
+  if (!variant && last_length_ != kPayloadLength) {
     for (const auto &layout : kPmsLayouts)
       if (layout.length == last_length_)
-        return PmsIdentity{.variant = layout.variant,
-                           .pinned = false,
-                           .firmware_version = last_version_};
+        variant = layout.variant;
   }
-  const auto state = evidence().state;
-  if (state == PmsDetection::Conflict)
-    return std::unexpected(PmsError::Conflict);
-  if (state != PmsDetection::Detected)
+  if (!variant) {
+    if (detector_.evidence().state == PmsDetection::Fault)
+      return std::unexpected(PmsError::Fault);
+    variant = detector_.variant();
+  }
+  if (!variant)
     return std::unexpected(PmsError::Undetermined);
-  const std::uint8_t remaining = candidates();
-  for (std::size_t index = 0; index < k32ByteCandidates.size(); ++index)
-    if (remaining == (1U << index))
-      return PmsIdentity{.variant = k32ByteCandidates[index],
-                         .pinned = false,
-                         .firmware_version = last_version_};
-  return std::unexpected(PmsError::Undetermined);
+  return PmsIdentity{.variant = *variant,
+                     .pinned = pinned_.has_value(),
+                     .firmware_version = last_version_};
 }
 
 void Parser::reset_detection() noexcept {
   last_length_ = 0;
   last_version_.reset();
-  distinct_frames_ = 0;
-  against_ = {};
-  last_words_ = {};
+  detector_.reset();
 }
 
 } // namespace embedded_sensor_codecs::plantower

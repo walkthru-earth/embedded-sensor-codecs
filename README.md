@@ -119,16 +119,18 @@ namespace pms = embedded_sensor_codecs::plantower;
 
 pms::Parser parser{};  // auto mode, or pms::Parser{pms::PmsVariant::Pms5003t}
 
-void on_uart_byte(std::uint8_t byte) {
-  if (const auto frame = parser.push(byte)) {
+void on_uart_byte(std::uint8_t byte, std::int64_t now_us, std::int64_t wake_us) {
+  // reference is optional, a trusted temperature and humidity from another
+  // sensor on the same Thing.
+  if (const auto frame = parser.push(byte, {.now_us = now_us, .wake_us = wake_us, .reference = std::nullopt})) {
     // frame->values.pm25_ug_m3, frame->values.temperature_c, ...
-    // Empty when the variant lacks the quantity or is not settled yet.
-    // frame->variant names the layout once it is known.
+    // Empty when the variant lacks the quantity or is not locked yet.
+    // frame->variant names the layout once it is locked.
   }
 }
 ```
 
-Plantower offers no model field or command. The parser reads the variant from the length word, 24 bytes for PMS2003 and PMS3003 and 40 bytes for PMS5003ST. Six-bin sensors, the PMS5003T and the PMS5003S all send 32 bytes, and only data words 11 to 13 differ. In auto mode those words stay empty until the other layouts are ruled out by `kRuleOutFrames` distinct frames that break their constraints (cumulative particle bins, the temperature, humidity and formaldehyde ranges in the manuals), and no sooner than `kDetectionMinimumFrames` distinct frames. A PMS5003T indoors is detected in about ten updates. A six-bin sensor in clean air and any PMS5003S are not detected, so pin the variant when the board knows it. `pms_frame.h` lists what the rule cannot guarantee.
+Plantower offers no model field or command. The length word names the layout of 24-byte frames (PMS2003, PMS3003) and 40-byte frames (PMS5003ST). Six-bin sensors, the PMS5003T and the PMS5003S all send 32 bytes, and only data words 11 to 13 differ. Words 1 to 10 always decode. `PmsDetector` counts contradictions per layout from distinct updates, skipping the 30 s after each wake, all-zero frames and the repeats of stable mode. It uses cumulative particle bins, the ranges in the manuals, a firmware version that does not change, and an optional reference reading. It locks a layout with no contradictions once both others have three and 20 updates were seen. Otherwise it reports unknown or fault and leaves words 11 to 13 empty. The rule is new and has not run against real sensors, so pin the variant when the board knows it. `pms_frame.h` lists what the rule cannot guarantee.
 
 ### A SEN63C over your I2C
 
