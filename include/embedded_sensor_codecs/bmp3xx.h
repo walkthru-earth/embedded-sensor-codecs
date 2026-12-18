@@ -95,6 +95,10 @@ struct Bmp3xxIdentity {
   Bmp3xxVariant variant = Bmp3xxVariant::Bmp388;
   std::uint8_t address = 0;
   std::uint8_t chip_id = 0; // register 0x00
+  // REV_ID at 0x01, the ASIC mask revision (BMP390 4.3.2, 0x01 at reset).
+  // identify() fills it on a BMP390 and leaves it empty on a BMP388, where
+  // 0x01 is reserved, or when that read fails.
+  std::optional<std::uint8_t> rev_id;
 };
 
 // What one variant can do, and the constants of its conversion time formula
@@ -302,11 +306,18 @@ public:
     return identity_;
   }
 
-  // One read of CHIP_ID at 0x00, nothing is written. Other devices that can
-  // answer at 0x76 and 0x77 are listed in bosch_identify.h, which also tells
-  // this family apart from the BMx280 and the BME68x. Call this one only when
-  // the board is known to carry a BMP388 or a BMP390. A BME280 has 0x60 at
-  // 0xD0 and its datasheet gives no value for 0x00.
+  // A read of CHIP_ID at 0x00, then of REV_ID at 0x01 on a BMP390 only.
+  // Each read first writes its register number. A BMP3xx takes no setting
+  // from that, but every other device at the address receives the byte. A
+  // TI TCA9548A I2C switch at 0x76 or 0x77 stores it as its channel mask, so
+  // it is left with every channel off and the board's selection is lost. It
+  // reads back 0x00, which names no part, so the REV_ID read never runs
+  // there. **Never call this at an address that may hold an I2C switch,
+  // unless the board selects its channel again afterwards.**
+  // bosch_identify.h has the details and tells this family apart from the
+  // BMx280 and the BME68x. Call this one only when the board is known to
+  // carry a BMP388 or a BMP390. A BME280 has 0x60 at 0xD0 and its datasheet
+  // gives no value for 0x00.
   [[nodiscard]] static std::expected<Bmp3xxIdentity, Bmp3xxError>
   identify(const BoschIo &io, std::uint8_t address) noexcept {
     if (address != kAddresses[0] && address != kAddresses[1])
@@ -319,8 +330,23 @@ public:
     const auto variant = variant_from_chip_id(id[0]);
     if (!variant)
       return std::unexpected(Bmp3xxError::UnknownChipId);
-    return Bmp3xxIdentity{.variant = *variant, .address = address,
-                          .chip_id = id[0]};
+    return Bmp3xxIdentity{.variant = *variant,
+                          .address = address,
+                          .chip_id = id[0],
+                          .rev_id = read_rev_id(io, address, *variant)};
+  }
+
+  // REV_ID of a BMP390, one read of 0x01. Empty on a BMP388, where 0x01 is
+  // reserved, and when the read fails.
+  [[nodiscard]] static std::optional<std::uint8_t>
+  read_rev_id(const BoschIo &io, std::uint8_t address,
+              Bmp3xxVariant variant) noexcept {
+    if (io.read == nullptr || !bmp3xx_capabilities(variant).rev_id)
+      return std::nullopt;
+    std::array<std::uint8_t, 1> rev{};
+    if (!io.read(io.context, address, kRegRevId, rev))
+      return std::nullopt;
+    return rev[0];
   }
 
   [[nodiscard]] static constexpr std::optional<Bmp3xxVariant>
@@ -599,5 +625,9 @@ private:
   BoschIo io_;
   Bmp3xxIdentity identity_;
 };
+
+// identify() uses the capability table, so the named chip ids must match it.
+static_assert(kBmp3xxCapabilities[0].chip_id == Bmp3xx::kChipIdBmp388 &&
+              kBmp3xxCapabilities[1].chip_id == Bmp3xx::kChipIdBmp390);
 
 } // namespace embedded_sensor_codecs

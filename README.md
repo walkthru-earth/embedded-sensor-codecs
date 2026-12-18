@@ -57,9 +57,9 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `bosch_common.h` | Bosch Sensortec sensors | `BoschIo`, the read and write callbacks shared by the Bosch headers, and checked 64-bit arithmetic for the integer formulas |
 | `bme280.h` | Bosch BMP280, BME280 | Chip id, trim words, the datasheet integer compensation of temperature, pressure and humidity, typed oversampling, filter and standby, forced and normal mode, typical and maximum measurement time |
 | `bme68x.h` | Bosch BME680, BME688 | Chip id and variant id, trim words, the integer compensation of temperature, pressure and humidity, gas resistance in ohms with the formula of each part, heater temperature and duration codes, forced mode. No BSEC and no IAQ index |
-| `bmp3xx.h` | Bosch BMP388, BMP390 | Chip id, trim words, the datasheet float compensation, typed oversampling, output data rate and filter, forced and normal mode, typical conversion time per part |
-| `bmp5xx.h` | Bosch BMP581, BMP585 | Chip id, the power-up check, on-chip compensated temperature and pressure, typed oversampling, output data rate and separate filters, standby first mode changes, conversion times and the table of allowed rates |
-| `bosch_identify.h` | Bosch at 0x46, 0x47, 0x76 and 0x77 | `identify_bosch()` names the family and variant from reads only, and returns `Ambiguous` instead of a guess when two id registers both name a part |
+| `bmp3xx.h` | Bosch BMP388, BMP390 | Chip id and the BMP390 revision id, trim words, the datasheet float compensation, typed oversampling, output data rate and filter, forced and normal mode, typical conversion time per part |
+| `bmp5xx.h` | Bosch BMP581, BMP585 | Chip id confirmed by the revision id, the power-up check, on-chip compensated temperature and pressure, typed oversampling, output data rate and separate filters whose output the data registers return, standby first mode changes, conversion times and the table of allowed rates |
+| `bosch_identify.h` | Bosch at 0x46, 0x47, 0x76 and 0x77 | `identify_bosch()` names the family and variant from register reads, and returns `Ambiguous` instead of a guess when two id registers both name a part. Each read writes its register number first, see the address notes below |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
 | `version.h` | | Release number and the C++23 check |
 
@@ -428,7 +428,13 @@ void sample_bme280() {
 }
 ```
 
-At 0x76 and 0x77 `identify_bosch()` reads 0xD0 and then 0x00, because the BMx280 and BME68x keep their id at 0xD0 and the BMP3xx at 0x00. When both registers name a part it returns `Ambiguous` with both bytes, and you pick the family header for your board. The comment at the top of `bosch_identify.h` lists every id, the collisions, and what the reads do to a TCA9548A switch at the same address.
+At 0x76 and 0x77 `identify_bosch()` reads 0xD0 and then 0x00, because the BMx280 and BME68x keep their id at 0xD0 and the BMP3xx at 0x00. When both registers name a part it returns `Ambiguous` with both bytes, and you pick the family header for your board. That rule is a project heuristic, the datasheets give none. The comment at the top of `bosch_identify.h` lists every id and the collisions.
+
+No Bosch part takes a setting from these reads, but each one writes its register number before it reads, and every device at the same address receives that byte. The Bosch notes for a scan planner follow.
+
+- A TI TCA9548A switch can sit at 0x76 or 0x77 and stores the last byte written as its channel mask (TCA9548A 7.5.2 and 7.5.4). `identify_bosch()` and `Bmp3xx::identify()` leave every channel off, so the board's selection is lost. `Bme280::identify()` and `Bme68x::identify()` leave channels 4, 6 and 7 on together. **Never probe 0x76 or 0x77 where the board may have a TCA9548A or a compatible switch there, unless the board selects its channel again afterwards.** Other switches in 0x70 to 0x77 were not surveyed.
+- A Sensirion SHT40-CD1B sits at 0x46 (SHT4x datasheet 7.3, tables 11 and 12). The BMP5xx probe writes 0x01 and 0x02, which are not SHT4x commands, and its read can take the first byte of a waiting SHT4x result, which the SHT4x then deletes (SHT4x 4.1). A BMP5xx is named only when REV_ID 0x02 also reads 0x32. **Never probe 0x46 on a board that may carry an SHT40-CD1B.**
+- On a BME68x register 0x00 is `res_heat_val`, a factory trim. A part whose trim reads 0x50 or 0x60 gives `Ambiguous` every time. Such a board names the family and calls `Bme68x::identify()`.
 
 ### Module columns
 
@@ -485,8 +491,8 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Bme280Error` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress` |
 | `Bme68xError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `UnknownVariant`, `InvalidAddress`, `InvalidHeater`, `InvalidField` |
 | `Bmp3xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast` |
-| `Bmp5xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast`, `NotStandby` |
-| `BoschIdentifyError` | `IoUnset`, `ReadFailed`, `UnknownChipId`, `Ambiguous`, `UnknownVariant`, `InvalidAddress` |
+| `Bmp5xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast`, `NotStandby`, `UnknownRevision` |
+| `BoschIdentifyError` | `IoUnset`, `ReadFailed`, `UnknownChipId`, `Ambiguous`, `UnknownVariant`, `InvalidAddress`, `UnknownRevision` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
 `sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name`, `sht4x_error_name`, `sht3x_error_name`, `sht2x_error_name`, `hdc1080_error_name`, `aht2x_error_name`, `climate_identify_error_name`, `bme280_error_name`, `bme68x_error_name`, `bmp3xx_error_name`, `bmp5xx_error_name`, `bosch_identify_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.

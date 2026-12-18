@@ -333,9 +333,15 @@ public:
     return identity_;
   }
 
-  // Reads 0xD0, then 0xF0 only when 0xD0 is 0x61. Nothing is written. Other
-  // devices that can answer at 0x76 and 0x77 are listed in bosch_identify.h,
-  // which also tells this family apart from the BMx280 and the BMP3xx.
+  // Reads 0xD0, then 0xF0 only when 0xD0 is 0x61. Each read first writes
+  // its register number. A BME68x takes no setting from that, but every
+  // other device at the address receives the byte. A TI TCA9548A I2C switch
+  // at 0x76 or 0x77 stores it as its channel mask and reads it back, so it
+  // answers 0xD0, the 0xF0 read never runs, and it is left with channels 4,
+  // 6 and 7 selected together. **Never call this at an address that may
+  // hold an I2C switch, unless the board selects its channel again
+  // afterwards.** bosch_identify.h has the details and tells this family
+  // apart from the BMx280 and the BMP3xx.
   [[nodiscard]] static std::expected<Bme68xIdentity, Bme68xError>
   identify(const BoschIo &io, std::uint8_t address) noexcept {
     if (address != kAddresses[0] && address != kAddresses[1])

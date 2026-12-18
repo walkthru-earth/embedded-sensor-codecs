@@ -53,7 +53,7 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/aht2x.h` | none, written here | | Aosong AHT10 datasheet version 1.2, AHT20 data sheet version 1.0 (May 2021) and manual version 1.1, and AHT21 datasheet version 1.0. No Aosong sample code |
 | `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h` | none, written here | | The datasheets above and TI INA219 datasheet SBOS448G for the parts that share the addresses |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
-| `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here | | The Bosch Sensortec datasheets listed below and the TI TCA9548A datasheet. Register widths and the BME680 variant id were read from the Bosch BME68x Sensor API as facts. No Bosch driver code and no BSEC |
+| `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here | | The Bosch Sensortec datasheets listed below, the TI TCA9548A datasheet and the Sensirion SHT4x datasheet. Register widths and the BME68x variant id values were read from the Bosch BME68x Sensor API as facts. No Bosch driver code and no BSEC |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
 ## Sensirion's own SEN63C driver
@@ -93,8 +93,12 @@ The Bosch headers here are a separate C++ implementation written from the
 datasheets and take no code from any Bosch driver, so the BSD-3-Clause terms
 do not apply here. Two facts come from the BME68x Sensor API because the
 datasheets do not state them. The signedness of each BME68x calibration
-word is the type of its `bme68x_calib` member, and a BME680 reads 0x00 at
-`variant_id` 0xF0. `bme68x.h` says so where it uses them.
+word is the type of its `bme68x_calib` member. For `variant_id` at 0xF0,
+`bme68x_defs.h` names 0x00 `BME68X_VARIANT_GAS_LOW` and 0x01
+`BME68X_VARIANT_GAS_HIGH`, and `bme68x.c` uses the gas high formula only
+for 0x01 and the gas low formula for every other value. The API does not
+name the BME680 at all, so reading 0x00 as a BME680 is this project's
+inference. `bme68x.h` says so where it uses them.
 
 BSEC, the Bosch library that computes an IAQ index from the BME68x, is
 closed source. Nothing here implements or imitates it, and no header claims
@@ -144,3 +148,4 @@ scale factors and timings. Facts are not copied code.
 | Bosch Sensortec BMP581 | BST-BMP581-DS004-13, revision 1.13, April 2025 |
 | Bosch Sensortec BMP585 | BST-BMP585-DS003-02, revision 1.2, March 2024 |
 | Texas Instruments TCA9548A | SCPS207H, May 2012, revised September 2024, for what the Bosch id reads do to a switch at 0x76 or 0x77 |
+| Sensirion SHT4x | Datasheet version 7.3, June 2026, for what the BMP5xx id reads do to an SHT40-CD1B at 0x46 |

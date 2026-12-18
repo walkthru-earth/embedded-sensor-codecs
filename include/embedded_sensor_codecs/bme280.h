@@ -293,11 +293,16 @@ public:
     return identity_;
   }
 
-  // One read of register 0xD0, nothing is written. The other devices that
-  // can answer at 0x76 or 0x77 are listed in bosch_identify.h, which also
-  // tells this family apart from the BME68x and the BMP3xx. Call this one
-  // only when the board is known to carry a BMP280 or a BME280. A BMP390
-  // has 0x60 at register 0x00 and its datasheet gives no value for 0xD0.
+  // One read of register 0xD0. The read first writes 0xD0 as the register
+  // pointer. A BMx280 takes no setting from that, but every other device at
+  // the address receives the byte. A TI TCA9548A I2C switch at 0x76 or 0x77
+  // stores it as its channel mask, so this call leaves its channels 4, 6 and
+  // 7 selected together. **Never call this at an address that may hold an
+  // I2C switch, unless the board selects its channel again afterwards.**
+  // bosch_identify.h has the details and tells this family apart from the
+  // BME68x and the BMP3xx. Call this one only when the board is known to
+  // carry a BMP280 or a BME280. A BMP390 has 0x60 at register 0x00 and its
+  // datasheet gives no value for 0xD0.
   [[nodiscard]] static std::expected<Bme280Identity, Bme280Error>
   identify(const BoschIo &io, std::uint8_t address) noexcept {
     if (address != kAddresses[0] && address != kAddresses[1])
@@ -635,5 +640,9 @@ private:
   BoschIo io_;
   Bme280Identity identity_;
 };
+
+// identify() uses the capability table, so the named chip ids must match it.
+static_assert(kBme280Capabilities[0].chip_id == Bme280::kChipIdBmp280 &&
+              kBme280Capabilities[1].chip_id == Bme280::kChipIdBme280);
 
 } // namespace embedded_sensor_codecs

@@ -8,10 +8,11 @@
 //
 // Addresses (BMP581 5.6, BMP585 5.6). 0x46 with SDO to GND, 0x47 with SDO to
 // VDDIO, not the 0x76 and 0x77 of the other Bosch parts. CHIP_ID at 0x01
-// reads 0x50 on the BMP581 and 0x51 on the BMP585 (BMP581 7.1, BMP585 8.1). REV_ID at 0x02 reads 0x32 on both. The chip compensates
-// on its own, so there is no calibration to read. Temperature is a signed
-// 24-bit word in 1/2^16 °C and pressure a signed 24-bit word in 1/2^6 Pa
-// (BMP581 7.11 to 7.16).
+// reads 0x50 on the BMP581 and 0x51 on the BMP585 (BMP581 7.1, BMP585 8.1).
+// REV_ID at 0x02 reads 0x32 on both (BMP581 7.2, BMP585 8.2). The chip
+// compensates on its own, so there is no calibration to read. Temperature
+// is a signed 24-bit word in 1/2^16 °C and pressure a signed 24-bit word in
+// 1/2^6 Pa (BMP581 7.11 to 7.16).
 //
 // DSP_IIR (0x31) is described with a conflict. The BMP581 text puts both
 // set_iir_t and set_iir_p at bit offset 0, and the BMP581 and BMP585 R/W rows
@@ -22,7 +23,33 @@
 // Measurement time. BMP581 table 4 gives tconv_p and tconv_t per
 // oversampling setting with a tolerance of 5 %. The datasheet does not say
 // how they add up. Table 9 lists 498 Hz in continuous mode at x1 and x1,
-// which matches tconv_p + tconv_t of 2.0 ms, so this header adds them.
+// which matches tconv_p + tconv_t of 2.0 ms, so this header adds them. The
+// sum is a project heuristic, not a datasheet formula.
+//
+// IIR filter. DSP_IIR sets the filters, and DSP_CONFIG (0x30) chooses
+// whether the data registers show filtered values. Its reset value 0x03
+// leaves shdw_sel_iir_t (bit 3) and shdw_sel_iir_p (bit 5) at 0, "value
+// selected before IIR filter" (BMP581 7.27, BMP585 8.27, BMP581 4.5).
+// configure() therefore sets the shadow select bit of every filter that is
+// not Bypass, so read() returns filtered data, and keeps the other bits. A
+// filter other than Bypass also keeps the part out of deep standby (BMP581
+// 4.3.2).
+//
+// Other devices at 0x46 and 0x47. identify() writes 0x01 and then 0x02 as
+// register pointers. A Sensirion SHT40-CD1B also sits at 0x46 (SHT4x
+// datasheet version 7.3, June 2026, tables 11 and 12). Neither byte is an
+// SHT4x command (table 8), and the datasheet does not say what the sensor
+// does with an unlisted command. An SHT4x hands out a finished result once
+// and deletes it after the first acknowledged read header, and it NACKs a
+// read header while it measures (SHT4x 4.1). So identify() can take the
+// first byte of a waiting SHT4x result, which is then lost. That byte is the
+// temperature MSB, 0x50 or 0x51 between about 9.7 and 11.0 °C, the BMP5xx
+// chip ids. The REV_ID read must then return 0x32 before a part is named.
+// On an SHT4x the second read header most likely gets a NACK, because the
+// result is gone, which gives ReadFailed. That too is unlisted behavior.
+// **Never call identify() at 0x46 on a board that may carry an SHT40-CD1B.**
+// Name the part from the board instead. Other parts at 0x46 and 0x47 were
+// not surveyed.
 
 #include "embedded_sensor_codecs/bosch_common.h"
 #include "embedded_sensor_codecs/version.h"
@@ -66,6 +93,7 @@ enum class [[nodiscard]] Bmp5xxError : std::uint8_t {
   InvalidAddress = 6, // not 0x46 or 0x47, no bus traffic at all
   OdrTooFast = 7,     // the ODR is above table 7 for these OSR settings
   NotStandby = 8,     // configure() found the part measuring
+  UnknownRevision = 9, // CHIP_ID matched and REV_ID at 0x02 is not 0x32
 };
 
 [[nodiscard]] constexpr const char *
@@ -87,6 +115,8 @@ bmp5xx_error_name(Bmp5xxError error) noexcept {
     return "odr-too-fast";
   case Bmp5xxError::NotStandby:
     return "not-standby";
+  case Bmp5xxError::UnknownRevision:
+    return "unknown-revision";
   }
   return "unknown";
 }
@@ -95,6 +125,9 @@ struct Bmp5xxIdentity {
   Bmp5xxVariant variant = Bmp5xxVariant::Bmp581;
   std::uint8_t address = 0;
   std::uint8_t chip_id = 0; // register 0x01
+  // REV_ID at 0x02. identify() fills it and requires 0x32. Empty when the
+  // identity was built without identify().
+  std::optional<std::uint8_t> rev_id;
 };
 
 // What one variant can do. Both measure temperature alone or temperature and
@@ -197,7 +230,9 @@ enum class Bmp5xxMode : std::uint8_t {
 // Measurement settings. The defaults are the "lowest power" row of BMP581
 // table 9. `odr` matters only in normal mode. With `deep_standby` the part
 // may enter deep standby between normal mode samples when BMP581 4.3.2
-// allows it. Off writes deep_dis = 1.
+// allows it, which needs an ODR below 5 Hz and both filters at Bypass. Off
+// writes deep_dis = 1. A filter other than Bypass also sets its shadow
+// select bit in DSP_CONFIG, see the top of this file.
 struct Bmp5xxConfig {
   bool pressure_enabled = true;
   Bmp5xxOversampling pressure = Bmp5xxOversampling::X1;
@@ -270,6 +305,7 @@ public:
   static constexpr std::uint8_t kRegData = 0x1D; // to 0x22
   static constexpr std::uint8_t kRegIntStatus = 0x27; // clear on read
   static constexpr std::uint8_t kRegStatus = 0x28;
+  static constexpr std::uint8_t kRegDspConfig = 0x30;
   static constexpr std::uint8_t kRegDspIir = 0x31;
   static constexpr std::uint8_t kRegOsrConfig = 0x36;
   static constexpr std::uint8_t kRegOdrConfig = 0x37;
@@ -278,6 +314,11 @@ public:
   static constexpr std::uint8_t kCmdSoftReset = 0xB6;
   static constexpr std::uint8_t kChipIdBmp581 = 0x50;
   static constexpr std::uint8_t kChipIdBmp585 = 0x51;
+  static constexpr std::uint8_t kRevId = 0x32; // BMP581 7.2, BMP585 8.2
+  // DSP_CONFIG bits (BMP581 7.27). 1 shows the filtered value in the data
+  // registers.
+  static constexpr std::uint8_t kShadowSelectIirT = 0x08; // shdw_sel_iir_t
+  static constexpr std::uint8_t kShadowSelectIirP = 0x20; // shdw_sel_iir_p
   static constexpr std::int32_t kResetValue = 0x7F7F7F;
   // BMP581 table 4. Times after power-up, wake up and changes.
   static constexpr std::uint32_t kPowerUpMs = 2;          // t_powup
@@ -294,6 +335,8 @@ public:
       1000, 1100, 1500, 2100, 3300, 5800, 10800, 20800};
   // BMP581 table 7, the highest normal mode ODR in Hz, by osr_p code then
   // osr_t code, with pressure enabled. Table 8 is the temperature only row.
+  // The tables give whole Hz, the nominal rate of an odr code, see
+  // odr_allowed().
   static constexpr std::array<std::array<std::uint16_t, 8>, 8> kMaxOdrHz{{
       {240, 240, 240, 240, 200, 130, 80, 40},
       {240, 240, 240, 220, 180, 120, 70, 40},
@@ -314,9 +357,13 @@ public:
     return identity_;
   }
 
-  // One read of CHIP_ID at 0x01, nothing is written. bosch_identify.h lists
-  // what the read does to other devices at these addresses. CHIP_ID is 0
-  // until the part has booted (BMP581 4.3.9), which reads as UnknownChipId.
+  // A read of CHIP_ID at 0x01, and then of REV_ID at 0x02 only when CHIP_ID
+  // names a part. Both must match before a part is named. Each read first
+  // writes its register number, and a BMP5xx takes no setting from that.
+  // What the two pointer bytes do to an SHT40-CD1B at 0x46 is at the top of
+  // this file. Never call this at 0x46 on a board that may carry one.
+  // CHIP_ID is 0 until the part has booted (BMP581 4.3.9), which reads as
+  // UnknownChipId.
   [[nodiscard]] static std::expected<Bmp5xxIdentity, Bmp5xxError>
   identify(const BoschIo &io, std::uint8_t address) noexcept {
     if (address != kAddresses[0] && address != kAddresses[1])
@@ -329,8 +376,15 @@ public:
     const auto variant = variant_from_chip_id(id[0]);
     if (!variant)
       return std::unexpected(Bmp5xxError::UnknownChipId);
-    return Bmp5xxIdentity{.variant = *variant, .address = address,
-                          .chip_id = id[0]};
+    std::array<std::uint8_t, 1> rev{};
+    if (!io.read(io.context, address, kRegRevId, rev))
+      return std::unexpected(Bmp5xxError::ReadFailed);
+    if (rev[0] != kRevId)
+      return std::unexpected(Bmp5xxError::UnknownRevision);
+    return Bmp5xxIdentity{.variant = *variant,
+                          .address = address,
+                          .chip_id = id[0],
+                          .rev_id = rev[0]};
   }
 
   [[nodiscard]] static constexpr std::optional<Bmp5xxVariant>
@@ -403,11 +457,14 @@ public:
 
   // Reads pwr_mode and refuses with NotStandby unless the part is in
   // standby, because the IIR fields take writes only in standby and a write
-  // in another mode is lost (BMP581 4.3.8). Then writes DSP_IIR, OSR_CONFIG
-  // and last ODR_CONFIG with the mode, since BMP581 4.3.7 recommends setting
-  // the measurement configuration before switching the mode. Normal mode is
-  // refused when the ODR is above BMP581 table 7 or 8. After startup or a
-  // soft reset the part is in deep standby, which reads as standby.
+  // in another mode is lost (BMP581 4.3.8). DSP_CONFIG cannot be written
+  // during a conversion either (BMP581 7.27). Then reads DSP_CONFIG and
+  // writes it back with the shadow select bits of dsp_config(), keeping its
+  // other bits. Then writes DSP_IIR, OSR_CONFIG and last ODR_CONFIG with the
+  // mode, since BMP581 4.3.7 recommends setting the measurement
+  // configuration before switching the mode. Normal mode is refused when the
+  // ODR is above BMP581 table 7 or 8. After startup or a soft reset the part
+  // is in deep standby, which reads as standby.
   [[nodiscard]] std::expected<void, Bmp5xxError>
   configure(const Bmp5xxConfig &config, Bmp5xxMode mode) const noexcept {
     if (mode == Bmp5xxMode::Normal && !odr_allowed(config))
@@ -419,8 +476,12 @@ public:
       return std::unexpected(current.error());
     if (*current != Bmp5xxMode::Standby)
       return std::unexpected(Bmp5xxError::NotStandby);
+    std::array<std::uint8_t, 1> dsp{};
+    if (const auto error = read_block(kRegDspConfig, dsp))
+      return std::unexpected(*error);
     const auto target = encode(config, mode);
-    const std::array<std::pair<std::uint8_t, std::uint8_t>, 3> writes{{
+    const std::array<std::pair<std::uint8_t, std::uint8_t>, 4> writes{{
+        {kRegDspConfig, dsp_config(dsp[0], config)},
         {kRegDspIir, target.dsp_iir},
         {kRegOsrConfig, target.osr_config},
         {kRegOdrConfig, target.odr_config},
@@ -457,7 +518,22 @@ public:
     };
   }
 
+  // DSP_CONFIG from its current value. Sets shdw_sel_iir_t and
+  // shdw_sel_iir_p for each filter that is not Bypass, clears them for a
+  // Bypass filter, and keeps every other bit (BMP581 7.27).
+  [[nodiscard]] static constexpr std::uint8_t
+  dsp_config(std::uint8_t current, const Bmp5xxConfig &config) noexcept {
+    std::uint8_t value = static_cast<std::uint8_t>(
+        current & ~(kShadowSelectIirT | kShadowSelectIirP));
+    if (config.temperature_filter != Bmp5xxFilter::Bypass)
+      value = static_cast<std::uint8_t>(value | kShadowSelectIirT);
+    if (config.pressure_filter != Bmp5xxFilter::Bypass)
+      value = static_cast<std::uint8_t>(value | kShadowSelectIirP);
+    return value;
+  }
+
   // tconv_t plus tconv_p when pressure is on, and 5 % more for the maximum.
+  // The sum is a project heuristic, see the top of this file.
   [[nodiscard]] static constexpr Bmp5xxMeasurementTime
   measurement_time(const Bmp5xxConfig &config) noexcept {
     std::uint32_t time =
@@ -467,6 +543,11 @@ public:
     return {.typical_us = time, .max_us = time + (time * 5 + 99) / 100};
   }
 
+  // Tables 7 and 8 give the highest ODR in whole Hz, and the odr codes have
+  // exact rates such as 45.025 Hz or 100.299 Hz (BMP581 7.34). This compares
+  // the code's rate rounded to the nearest Hz, its nominal rate, against the
+  // table. So 45.025 Hz passes a 45 Hz limit and 50.056 Hz a 50 Hz limit.
+  // Reading the tables as nominal rates is a project interpretation.
   [[nodiscard]] static constexpr bool
   odr_allowed(const Bmp5xxConfig &config) noexcept {
     const auto t = std::to_underlying(config.temperature) & 7;
@@ -474,8 +555,10 @@ public:
     const std::uint32_t max_hz = config.pressure_enabled
                                      ? kMaxOdrHz[p][t]
                                      : kMaxOdrTemperatureOnlyHz[t];
-    return kBmp5xxOdrMilliHertz[std::to_underlying(config.odr) & 0x1F] <=
-           max_hz * 1000;
+    const std::uint32_t nominal_hz =
+        (kBmp5xxOdrMilliHertz[std::to_underlying(config.odr) & 0x1F] + 500) /
+        1000;
+    return nominal_hz <= max_hz;
   }
 
   // `data` is the burst from 0x1D. Temperature XLSB, LSB, MSB, then
@@ -527,5 +610,9 @@ private:
   BoschIo io_;
   Bmp5xxIdentity identity_;
 };
+
+// identify() uses the capability table, so the named chip ids must match it.
+static_assert(kBmp5xxCapabilities[0].chip_id == Bmp5xx::kChipIdBmp581 &&
+              kBmp5xxCapabilities[1].chip_id == Bmp5xx::kChipIdBmp585);
 
 } // namespace embedded_sensor_codecs

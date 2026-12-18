@@ -87,6 +87,64 @@ static_assert(!Bmp5xx::odr_allowed([] {
   config.odr = codecs::Bmp5xxOdr::Hz45;
   return config;
 }()));
+// Table 7 lists whole Hz and the odr codes have exact rates (BMP581 7.34).
+// Each limit admits the code whose rate rounds to it and refuses the next
+// faster code.
+constexpr auto with = [](codecs::Bmp5xxOversampling pressure,
+                         codecs::Bmp5xxOversampling temperature,
+                         codecs::Bmp5xxOdr odr) {
+  codecs::Bmp5xxConfig config{};
+  config.pressure = pressure;
+  config.temperature = temperature;
+  config.odr = odr;
+  return config;
+};
+using O = codecs::Bmp5xxOversampling;
+using R = codecs::Bmp5xxOdr;
+static_assert(Bmp5xx::kMaxOdrHz[5][0] == 45);
+static_assert(Bmp5xx::odr_allowed(with(O::X32, O::X1, R::Hz45))); // 45.025
+static_assert(!Bmp5xx::odr_allowed(with(O::X32, O::X1, R::Hz50p1)));
+static_assert(Bmp5xx::odr_allowed(with(O::X16, O::X64, R::Hz45))); // 45
+static_assert(Bmp5xx::kMaxOdrHz[4][5] == 50);
+static_assert(Bmp5xx::odr_allowed(with(O::X16, O::X32, R::Hz50p1))); // 50.056
+static_assert(!Bmp5xx::odr_allowed(with(O::X16, O::X32, R::Hz60)));
+static_assert(Bmp5xx::odr_allowed(with(O::X8, O::X64, R::Hz50p1))); // 50
+static_assert(Bmp5xx::kMaxOdrHz[3][4] == 100);
+static_assert(Bmp5xx::odr_allowed(with(O::X8, O::X16, R::Hz100p3))); // 100.299
+static_assert(!Bmp5xx::odr_allowed(with(O::X8, O::X16, R::Hz110p2)));
+static_assert(Bmp5xx::odr_allowed(with(O::X4, O::X32, R::Hz100p3))); // 100
+static_assert(Bmp5xx::kMaxOdrHz[1][3] == 220);
+static_assert(Bmp5xx::odr_allowed(with(O::X2, O::X8, R::Hz218p5))); // 218.537
+static_assert(!Bmp5xx::odr_allowed(with(O::X2, O::X8, R::Hz240)));
+static_assert(Bmp5xx::kMaxOdrHz[0][5] == 130);
+static_assert(Bmp5xx::odr_allowed(with(O::X1, O::X32, R::Hz129p9))); // 129.855
+static_assert(!Bmp5xx::odr_allowed(with(O::X1, O::X32, R::Hz140)));
+static_assert(Bmp5xx::kMaxOdrHz[0][4] == 200);
+static_assert(Bmp5xx::odr_allowed(with(O::X1, O::X16, R::Hz199p1))); // 199.111
+static_assert(!Bmp5xx::odr_allowed(with(O::X1, O::X16, R::Hz218p5)));
+
+// DSP_CONFIG resets to 0x03 (BMP581 7.27). A set filter sets its shadow
+// select bit, shdw_sel_iir_t 0x08 and shdw_sel_iir_p 0x20, and every other
+// bit is kept.
+static_assert(Bmp5xx::dsp_config(0x03, kHighest) == 0x2B);
+static_assert(Bmp5xx::dsp_config(0x03, {}) == 0x03);
+static_assert(Bmp5xx::dsp_config(0xFF, {}) == 0xD7);
+static_assert(Bmp5xx::dsp_config(0x03, [] {
+                codecs::Bmp5xxConfig config{};
+                config.temperature_filter =
+                    codecs::Bmp5xxFilter::Coefficient127;
+                return config;
+              }()) == 0x0B);
+static_assert(Bmp5xx::dsp_config(0x03, [] {
+                codecs::Bmp5xxConfig config{};
+                config.pressure_filter = codecs::Bmp5xxFilter::Coefficient1;
+                return config;
+              }()) == 0x23);
+
+// The datasheet ids, so a changed constant fails here.
+static_assert(Bmp5xx::kChipIdBmp581 == 0x50 && Bmp5xx::kChipIdBmp585 == 0x51);
+static_assert(Bmp5xx::kRevId == 0x32);
+
 // set_iir_p 010 at bit 3, set_iir_t 001. press_en, osr_p 111, osr_t 011.
 // deep_dis, odr 0x17, normal.
 static_assert(Bmp5xx::encode(kHighest, Bmp5xxMode::Normal).dsp_iir == 0x11);
@@ -105,6 +163,9 @@ static_assert(codecs::bmp5xx_variant_name(Bmp5xxVariant::Bmp581) == "bmp581");
 static_assert(codecs::bmp5xx_variant_name(Bmp5xxVariant::Bmp585) == "bmp585");
 static_assert(std::string_view{codecs::bmp5xx_error_name(
                   Bmp5xxError::NotStandby)} == "not-standby");
+static_assert(std::string_view{
+                  codecs::bmp5xx_error_name(Bmp5xxError::UnknownRevision)} ==
+              "unknown-revision");
 
 void identify_each_variant() {
   BoschFakeBus bus;
@@ -112,18 +173,35 @@ void identify_each_variant() {
   bus.add(0x47);
   bus.registers[0x46][0x01] = 0x50;
   bus.registers[0x47][0x01] = 0x51;
+  bus.registers[0x46][0x02] = 0x32;
+  bus.registers[0x47][0x02] = 0x32;
   const auto bmp581 = Bmp5xx::identify(bus.read_only(), 0x46);
   CHECK(bmp581 && bmp581->variant == Bmp5xxVariant::Bmp581 &&
-        bmp581->chip_id == 0x50);
+        bmp581->chip_id == 0x50 && bmp581->rev_id == 0x32);
   const auto bmp585 = Bmp5xx::identify(bus.read_only(), 0x47);
   CHECK(bmp585 && bmp585->variant == Bmp5xxVariant::Bmp585 &&
-        bmp585->address == 0x47);
-  CHECK(bus.reads.size() == 2 && bus.reads[0].reg == 0x01 &&
-        bus.reads[0].size == 1 && bus.writes.empty());
+        bmp585->address == 0x47 && bmp585->rev_id == 0x32);
+  // CHIP_ID and then REV_ID, one byte each.
+  CHECK(bus.reads.size() == 4 && bus.reads[0].reg == 0x01 &&
+        bus.reads[1].reg == 0x02 &&
+        bus.reads[0].size == 1 &&
+        bus.reads[1].size == 1 && bus.writes.empty());
+  // A matching CHIP_ID alone names no part.
+  bus.registers[0x47][0x02] = 0x00;
+  CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
+        Bmp5xxError::UnknownRevision);
+  bus.registers[0x47][0x02] = 0x32;
+  bus.fail_read_reg = 0x02;
+  CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
+        Bmp5xxError::ReadFailed);
+  bus.fail_read_reg = -1;
+  // REV_ID is not read when CHIP_ID names no part.
+  bus.reads.clear();
   // 0 while booting (BMP581 4.3.9).
   bus.registers[0x47][0x01] = 0x00;
   CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
         Bmp5xxError::UnknownChipId);
+  CHECK(bus.reads.size() == 1);
   bus.present[0x47] = false;
   CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
         Bmp5xxError::ReadFailed);
@@ -140,7 +218,8 @@ void read_values_and_status() {
   bus.registers[0x46][Bmp5xx::kRegIntStatus] = 0x10; // por
   bus.registers[0x46][Bmp5xx::kRegOsrEff] = 0x80;
   const Bmp5xx sensor(bus.read_only(), {.variant = Bmp5xxVariant::Bmp581,
-                                        .address = 0x46, .chip_id = 0x50});
+                                        .address = 0x46, .chip_id = 0x50,
+                                        .rev_id = {}});
   const auto values = sensor.read();
   CHECK(values && values->temperature_c == 25.0f &&
         values->pressure_hpa == 1013.25f);
@@ -164,7 +243,8 @@ void bus_failures() {
   BoschFakeBus bus;
   bus.add(0x47);
   const Bmp5xx sensor(bus.read_only(), {.variant = Bmp5xxVariant::Bmp585,
-                                        .address = 0x47, .chip_id = 0x51});
+                                        .address = 0x47, .chip_id = 0x51,
+                                        .rev_id = {}});
   bus.fail_read_reg = Bmp5xx::kRegData;
   CHECK(sensor.read().error() == Bmp5xxError::ReadFailed);
   bus.fail_read_reg = Bmp5xx::kRegIntStatus;
@@ -176,7 +256,8 @@ void bus_failures() {
   CHECK(sensor.standby({}).error() == Bmp5xxError::WriteUnset);
   CHECK(sensor.soft_reset().error() == Bmp5xxError::WriteUnset);
   const Bmp5xx unset({}, {.variant = Bmp5xxVariant::Bmp581, .address = 0x46,
-                          .chip_id = 0x50});
+                          .chip_id = 0x50,
+                          .rev_id = {}});
   CHECK(unset.read_raw().error() == Bmp5xxError::IoUnset);
 }
 
@@ -184,12 +265,17 @@ void configure_order() {
   BoschFakeBus bus;
   bus.add(0x47);
   bus.registers[0x47][Bmp5xx::kRegOdrConfig] = 0x70; // reset value, standby
+  bus.registers[0x47][Bmp5xx::kRegDspConfig] = 0x03; // reset value
   const Bmp5xx sensor(bus.read_write(), {.variant = Bmp5xxVariant::Bmp585,
-                                         .address = 0x47, .chip_id = 0x51});
+                                         .address = 0x47, .chip_id = 0x51,
+                                         .rev_id = {}});
   CHECK(sensor.configure(kHighest, Bmp5xxMode::Normal).has_value());
-  // pwr_mode is read first, then DSP_IIR, OSR_CONFIG and ODR_CONFIG last.
-  CHECK(bus.reads.back().reg == 0x37);
-  const std::array<Write, 3> expected{{{0x31, 0x11}, {0x36, 0x7B}, {0x37, 0xDD}}};
+  // pwr_mode is read first and DSP_CONFIG second. Then DSP_CONFIG with both
+  // shadow select bits, DSP_IIR, OSR_CONFIG and ODR_CONFIG last.
+  CHECK(bus.reads.size() == 2 && bus.reads[0].reg == 0x37 &&
+        bus.reads[1].reg == 0x30);
+  const std::array<Write, 4> expected{
+      {{0x30, 0x2B}, {0x31, 0x11}, {0x36, 0x7B}, {0x37, 0xDD}}};
   CHECK(bus.writes.size() == expected.size());
   for (std::size_t i = 0; i < expected.size(); ++i)
     CHECK(bus.writes[i] == expected[i]);
@@ -211,17 +297,29 @@ void configure_order() {
   // Forced mode ignores the ODR.
   CHECK(sensor.configure(kTooFast, Bmp5xxMode::Forced).has_value());
   CHECK(bus.writes.back() == (Write{0x37, 0xDA}));
-  // A failed mode read or write stops the sequence.
+  // Bypass filters clear the shadow select bits and keep the other bits of
+  // DSP_CONFIG.
   bus.registers[0x47][Bmp5xx::kRegOdrConfig] = 0x70;
+  bus.registers[0x47][Bmp5xx::kRegDspConfig] = 0xFF;
+  bus.writes.clear();
+  CHECK(sensor.configure({}, Bmp5xxMode::Forced).has_value());
+  CHECK(bus.writes.front() == (Write{0x30, 0xD7}));
+  // A failed mode read, DSP_CONFIG read or write stops the sequence.
+  bus.registers[0x47][Bmp5xx::kRegOdrConfig] = 0x70;
+  bus.writes.clear();
   bus.fail_read_reg = 0x37;
   CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
         Bmp5xxError::ReadFailed);
+  bus.fail_read_reg = 0x30;
+  CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
+        Bmp5xxError::ReadFailed);
+  CHECK(
+  bus.writes.empty());
   bus.fail_read_reg = -1;
-  bus.writes.clear();
   bus.fail_write_reg = 0x36;
   CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
         Bmp5xxError::WriteFailed);
-  CHECK(bus.writes.size() == 2);
+  CHECK(bus.writes.size() == 3);
   bus.fail_write_reg = -1;
   bus.writes.clear();
   CHECK(sensor.soft_reset().has_value());

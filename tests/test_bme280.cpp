@@ -156,6 +156,9 @@ static_assert(Bme280::encode(Bme280Variant::Bmp280, kUltraHigh,
 
 static_assert(codecs::bme280_variant_name(Bme280Variant::Bmp280) == "bmp280");
 static_assert(codecs::bme280_variant_name(Bme280Variant::Bme280) == "bme280");
+// The datasheet ids, so a changed constant fails here.
+static_assert(codecs::Bme280::kChipIdBmp280 == 0x58 &&
+              codecs::Bme280::kChipIdBme280 == 0x60);
 static_assert(codecs::bme280_capabilities(Bme280Variant::Bme280).humidity);
 static_assert(!codecs::bme280_capabilities(Bme280Variant::Bmp280).humidity);
 static_assert(std::string_view{codecs::bme280_error_name(

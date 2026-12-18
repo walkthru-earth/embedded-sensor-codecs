@@ -97,6 +97,8 @@ static_assert(codecs::bmp3xx_variant_name(Bmp3xxVariant::Bmp388) == "bmp388");
 static_assert(codecs::bmp3xx_variant_name(Bmp3xxVariant::Bmp390) == "bmp390");
 static_assert(codecs::bmp3xx_capabilities(Bmp3xxVariant::Bmp390).rev_id);
 static_assert(!codecs::bmp3xx_capabilities(Bmp3xxVariant::Bmp388).rev_id);
+// The datasheet ids, so a changed constant fails here.
+static_assert(Bmp3xx::kChipIdBmp388 == 0x50 && Bmp3xx::kChipIdBmp390 == 0x60);
 static_assert(std::string_view{codecs::bmp3xx_error_name(
                   Bmp3xxError::OdrTooFast)} == "odr-too-fast");
 
@@ -106,14 +108,24 @@ void identify_each_variant() {
   bus.add(0x77);
   bus.registers[0x76][0x00] = 0x50;
   bus.registers[0x77][0x00] = 0x60;
+  bus.registers[0x76][0x01] = 0x07; // reserved on the BMP388, never read
+  bus.registers[0x77][0x01] = 0x01; // BMP390 REV_ID
   const auto bmp388 = Bmp3xx::identify(bus.read_only(), 0x76);
   CHECK(bmp388 && bmp388->variant == Bmp3xxVariant::Bmp388 &&
-        bmp388->chip_id == 0x50);
+        bmp388->chip_id == 0x50 && !bmp388->rev_id);
+  CHECK(bus.reads.size() == 1 && bus.reads[0].reg == 0x00);
   const auto bmp390 = Bmp3xx::identify(bus.read_only(), 0x77);
   CHECK(bmp390 && bmp390->variant == Bmp3xxVariant::Bmp390 &&
-        bmp390->address == 0x77);
-  CHECK(bus.reads.size() == 2 && bus.reads[0].reg == 0x00 &&
-        bus.reads[0].size == 1 && bus.writes.empty());
+        bmp390->address == 0x77 && bmp390->rev_id == 0x01);
+  // CHIP_ID, then REV_ID on the BMP390 only, one byte each.
+  CHECK(bus.reads.size() == 3 && bus.reads[1].reg == 0x00 &&
+        bus.reads[2].reg == 0x01 && bus.reads[2].size == 1 &&
+        bus.writes.empty());
+  // A failed REV_ID read leaves it empty and still names the part.
+  bus.fail_read_reg = 0x01;
+  const auto no_rev = Bmp3xx::identify(bus.read_only(), 0x77);
+  CHECK(no_rev && no_rev->variant == Bmp3xxVariant::Bmp390 && !no_rev->rev_id);
+  bus.fail_read_reg = -1;
   bus.registers[0x77][0x00] = 0x58;
   CHECK(Bmp3xx::identify(bus.read_only(), 0x77).error() ==
         Bmp3xxError::UnknownChipId);
@@ -132,7 +144,8 @@ void read_full_measurement() {
   bus.set(0x77, Bmp3xx::kRegStatus, kData);
   bus.registers[0x77][Bmp3xx::kRegErr] = 0x04;
   const Bmp3xx sensor(bus.read_only(), {.variant = Bmp3xxVariant::Bmp390,
-                                        .address = 0x77, .chip_id = 0x60});
+                                        .address = 0x77, .chip_id = 0x60,
+                                        .rev_id = {}});
   const auto calibration = sensor.read_calibration();
   CHECK(calibration && calibration->p11 == -60 && bus.reads.back().size == 21);
   const auto values = sensor.read(Bmp3xx::coefficients(*calibration));
@@ -157,7 +170,8 @@ void bus_failures() {
   BoschFakeBus bus;
   bus.add(0x76);
   const Bmp3xx sensor(bus.read_only(), {.variant = Bmp3xxVariant::Bmp388,
-                                        .address = 0x76, .chip_id = 0x50});
+                                        .address = 0x76, .chip_id = 0x50,
+                                        .rev_id = {}});
   bus.fail_read_reg = Bmp3xx::kRegCalibration;
   CHECK(sensor.read_calibration().error() == Bmp3xxError::ReadFailed);
   bus.fail_read_reg = Bmp3xx::kRegStatus;
@@ -168,7 +182,8 @@ void bus_failures() {
         Bmp3xxError::WriteUnset);
   CHECK(sensor.soft_reset().error() == Bmp3xxError::WriteUnset);
   const Bmp3xx unset({}, {.variant = Bmp3xxVariant::Bmp388, .address = 0x76,
-                          .chip_id = 0x50});
+                          .chip_id = 0x50,
+                          .rev_id = {}});
   CHECK(unset.read_raw().error() == Bmp3xxError::IoUnset);
 }
 
@@ -176,7 +191,8 @@ void configure_order() {
   BoschFakeBus bus;
   bus.add(0x76);
   const Bmp3xx sensor(bus.read_write(), {.variant = Bmp3xxVariant::Bmp390,
-                                         .address = 0x76, .chip_id = 0x60});
+                                         .address = 0x76, .chip_id = 0x60,
+                                         .rev_id = {}});
   CHECK(sensor.configure(kUltraHigh, codecs::Bmp3xxMode::Normal).has_value());
   const std::array<Write, 5> expected{
       {{0x1B, 0x00}, {0x1C, 0x0D}, {0x1D, 0x04}, {0x1F, 0x04}, {0x1B, 0x33}}};
