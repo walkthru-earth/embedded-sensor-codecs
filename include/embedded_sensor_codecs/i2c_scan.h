@@ -21,9 +21,9 @@
 //    device of that class at a reserved address does not count, so a board
 //    with a TCA9548A at 0x70 reserves 0x70 and may declare I2cSwitch absent.
 //  - A reserved address is never touched.
-//  - A family with no identify() in its header (LTR553, MAX17048), or one
-//    that no read can name (AHT10, AHT20, AHT21), is never probed for. The
-//    board declares it, the AHT with its variant.
+//  - A family whose reads cannot name it, MAX17048 (VERSION is not a part
+//    id) and AHT10, AHT20, AHT21 (one status byte), is never probed for.
+//    The board declares it, the AHT with its variant.
 //  - A declared part settles its address. The planner runs only that
 //    family's own identify there, or its confirm read when it has one, and
 //    skips every other family at that address. Two devices cannot share an
@@ -181,7 +181,9 @@ enum class ScanHazard : std::uint8_t {
   // checked and does not harm it (scd30.h).
   Mcp4725Dac = 7,
   // An Awinic AW9523B GPIO expander strapped to 0x59. The SGP4x serial
-  // command writes its reserved register 0x36 (sgp4x.h).
+  // command writes its reserved register 0x36 (sgp4x.h). Also a PCF8574 or
+  // MCP23017 class expander at 0x20 to 0x27. The LTR553 id read writes the
+  // pointer byte 0x86 at 0x23, and ltr553.h did not check their datasheets.
   GpioExpander = 8,
   // An MPR121 or GT911 touch controller at 0x5D. sfa30.h did not check
   // their datasheets, so the SFA30 probe stays off while one may be there.
@@ -191,9 +193,14 @@ enum class ScanHazard : std::uint8_t {
   // probe writes one register pointer byte and reads one byte. That writes
   // no memory cell, but ens160.h did not check it against their datasheets.
   SerialMemory = 10,
+  // A ROHM BH1750 light sensor with ADDR low at 0x23. It takes one byte
+  // opcodes. ltr553.h did not check that the pointer bytes 0x86 and 0x87
+  // are no opcode of it, so the LTR553 probe stays off while one may be
+  // there.
+  Bh1750Light = 11,
 };
 
-inline constexpr std::uint8_t kScanHazardCount = 10;
+inline constexpr std::uint8_t kScanHazardCount = 11;
 
 [[nodiscard]] constexpr std::string_view
 scan_hazard_name(ScanHazard hazard) noexcept {
@@ -218,6 +225,8 @@ scan_hazard_name(ScanHazard hazard) noexcept {
     return "touch-controller";
   case ScanHazard::SerialMemory:
     return "serial-memory";
+  case ScanHazard::Bh1750Light:
+    return "bh1750-light";
   }
   return "unknown";
 }
@@ -309,7 +318,7 @@ scan_bus_action_name(ScanBusAction action) noexcept {
 // The helper a step calls. The numbers never change once released. 0 is
 // never used.
 enum class ScanProbe : std::uint8_t {
-  None = 1,            // no helper, ltr553.h has no read-only identify
+  None = 1,            // no helper, the `group` of a row probed alone
   Max17048Version = 2, // Max17048::read_version(), a declared confirm only
   Aht2xStatus = 3,     // Aht2x::identify(), a declared confirm only
   Climate0x40 = 4,     // identify_0x40(), SHT2x family then HDC1080
@@ -328,6 +337,7 @@ enum class ScanProbe : std::uint8_t {
   Sen5x = 17,          // the SEN5x step of sensirion_0x69.h, then identify()
   Sps30 = 18,          // the SPS30 step of sensirion_0x69.h, then identify()
   Sen6x = 19,          // Sen6x::identify()
+  Ltr553 = 20,         // Ltr553::identify()
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -371,6 +381,8 @@ scan_probe_name(ScanProbe probe) noexcept {
     return "sps30";
   case ScanProbe::Sen6x:
     return "sen6x";
+  case ScanProbe::Ltr553:
+    return "ltr553";
   }
   return "unknown";
 }
@@ -385,6 +397,7 @@ scan_probe_action(ScanProbe probe) noexcept {
   case ScanProbe::Aht2xStatus:
     return ScanBusAction::PlainRead; // one status read, aht2x.h
   case ScanProbe::Max17048Version:   // register 0x08
+  case ScanProbe::Ltr553:            // 0x86, then 0x87 only after 0x92
   case ScanProbe::Hdc1080:           // pointer 0xFF, then 0xFE, 0xFB to 0xFD
   case ScanProbe::Bosch:             // 0xD0 and 0x00, or 0x01 and 0x02
   case ScanProbe::Ens160:            // 0x00, then 0x01 only after 0x60
@@ -410,9 +423,9 @@ scan_probe_action(ScanProbe probe) noexcept {
 // One (address, family) pair. `solo` is the helper when this family is the
 // only one probed at the address. `group` is the helper that tells this
 // family from the others at the address when more than one is probed, None
-// when there is no such helper. `identifiable` is false for a family with
-// no identify() or one that no read can name. It is probed only when the
-// board declares it.
+// when there is no such helper. `identifiable` is false for a family that
+// no read can name. It is probed only when the board declares it, by its
+// confirm read in `solo`. Every row has a `solo` helper.
 struct ScanRow {
   std::uint8_t address = 0;
   ScanFamily family = ScanFamily::Ltr553;
@@ -422,23 +435,14 @@ struct ScanRow {
   bool identifiable = true;
 };
 
-namespace scan_detail {
-
-inline constexpr std::array<std::uint8_t, 1> kMax17048Addresses{
-    Max17048::kAddress};
-inline constexpr std::array<std::uint8_t, 1> kLtr553Addresses{
-    Ltr553::kAddress};
-
-} // namespace scan_detail
-
 // Every address a family can use, from its own header.
 [[nodiscard]] constexpr std::span<const std::uint8_t>
 scan_family_addresses(ScanFamily family) noexcept {
   switch (family) {
   case ScanFamily::Ltr553:
-    return scan_detail::kLtr553Addresses;
+    return Ltr553::kAddresses;
   case ScanFamily::Max17048:
-    return scan_detail::kMax17048Addresses;
+    return Max17048::kAddresses;
   case ScanFamily::Aht2x:
     return Aht2x::kAddresses;
   case ScanFamily::Sht2x:
@@ -574,13 +578,16 @@ void scan_table_probe_wrong();
   return false;
 }
 
-// Which family a solo probe may name. None and the group probes name more
-// than one family or none, so they are checked elsewhere.
+// Which family a solo probe may name. None names no family, so a row
+// with no solo helper is refused. A group probe names more than one family
+// and is checked elsewhere.
 [[nodiscard]] constexpr bool solo_fits(ScanProbe probe,
                                        ScanFamily family) noexcept {
   switch (probe) {
   case ScanProbe::None:
-    return true;
+    return false;
+  case ScanProbe::Ltr553:
+    return family == ScanFamily::Ltr553;
   case ScanProbe::Max17048Version:
     return family == ScanFamily::Max17048;
   case ScanProbe::Aht2xStatus:
@@ -678,16 +685,16 @@ scan_checked_table(std::array<ScanRow, N> rows) {
 // row come from the comment at the family's identify() and at the helper in
 // `group`, see ScanHazard.
 inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
-    // LTR553 at 0x23. ltr553.h has no identify(), and begin() writes
-    // settings. Declared only.
+    // LTR553 at 0x23. PART_ID then MANUFAC_ID, read only (ltr553.h).
     {.address = 0x23,
      .family = ScanFamily::Ltr553,
-     .solo = ScanProbe::None,
+     .solo = ScanProbe::Ltr553,
      .group = ScanProbe::None,
-     .hazards = {},
-     .identifiable = false},
-    // MAX17048 at 0x36. max17048.h has no identify(). Declared only, then
-    // confirmed by one VERSION read, 0x001x on production parts.
+     .hazards = {ScanHazard::GpioExpander, ScanHazard::Bh1750Light},
+     .identifiable = true},
+    // MAX17048 at 0x36. Its VERSION register does not name the part and the
+    // datasheet gives no id register, so no read tells it from another
+    // part at 0x36. Declared only, then confirmed by one VERSION read.
     {.address = 0x36,
      .family = ScanFamily::Max17048,
      .solo = ScanProbe::Max17048Version,
@@ -971,7 +978,7 @@ scan_plan_error_name(ScanPlanError error) noexcept {
 enum class ScanSkipReason : std::uint8_t {
   Reserved = 1,          // the board owns the address
   HazardPossible = 2,    // ScanSkip::hazard may sit there
-  NotIdentifiable = 3,   // no identify for this family, declare it
+  NotIdentifiable = 3,   // no read names this family, declare it
   Declared = 4,          // the board declared another family there
   NotAllowedByBoard = 5, // the board excluded this family
 };
@@ -1277,19 +1284,18 @@ scan_run_error_name(ScanRunError error) noexcept {
 // What one step learned. The numbers never change once released. 0 is
 // never used.
 enum class ScanOutcome : std::uint8_t {
-  Found = 1,       // a part was identified, its member may be unknown
-  Confirmed = 2,   // a declared part answered its confirm read
-  Unconfirmed = 3, // a declared part with no confirm read, no traffic
+  Found = 1,     // a part was identified, its member may be unknown
+  Confirmed = 2, // a declared part answered its confirm read
   // The device names another family or member than the board declared.
   // The found entry holds what the device said.
-  Conflict = 4,
-  NoAnswer = 5, // the first transaction failed, most often an empty address
+  Conflict = 3,
+  NoAnswer = 4, // the first transaction failed, most often an empty address
   // Something answered, but no reply fits a family of the step
-  Unrecognized = 6,
+  Unrecognized = 5,
   // The Bosch id registers name two families, bosch_identify.h. The board
   // can declare the family to settle it.
-  Ambiguous = 7,
-  Resolved = 8, // not run, an earlier step found the part at this address
+  Ambiguous = 6,
+  Resolved = 7, // not run, an earlier step found the part at this address
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -1299,8 +1305,6 @@ scan_outcome_name(ScanOutcome outcome) noexcept {
     return "found";
   case ScanOutcome::Confirmed:
     return "confirmed";
-  case ScanOutcome::Unconfirmed:
-    return "unconfirmed";
   case ScanOutcome::Conflict:
     return "conflict";
   case ScanOutcome::NoAnswer:
@@ -1341,7 +1345,8 @@ struct ScanFound {
   std::uint8_t address = 0;
   ScanFamily family = ScanFamily::Ltr553;
   // The value of the family's variant enum, 0 for a family member whose
-  // variant is not known. Never a guess. MAX17048 and LTR553 are always 0.
+  // variant is not known. Never a guess. MAX17048 and LTR553 have no
+  // variant enum and are always 0.
   std::uint8_t variant = 0;
   // True when the part or its member came from the board declaration
   // rather than from the device.
@@ -1354,9 +1359,11 @@ struct ScanFound {
   // as 1.0 or 2.0 (sht2x.h).
   std::optional<ScanVersion> firmware{};
   // The id word the part gave. The Bosch chip id, the ENS160 PART_ID, the
-  // SCD4x variant word, the HDC1080 device id or the MAX17048 VERSION.
+  // SCD4x variant word, the HDC1080 device id, the LTR553 PART_ID or the
+  // MAX17048 VERSION.
   std::optional<std::uint16_t> id{};
-  // The Bosch REV_ID, or the raw Si70xx firmware revision byte.
+  // The Bosch REV_ID, the raw Si70xx firmware revision byte, or the LTR553
+  // revision, bits 3:0 of PART_ID.
   std::optional<std::uint8_t> revision{};
 };
 
@@ -1437,6 +1444,13 @@ inline bool register_read(void *context, std::uint8_t address,
   return {.context = const_cast<I2cScanIo *>(&io),
           .read = register_read,
           .write = nullptr};
+}
+[[nodiscard]] inline Ltr553Io ltr553_io(const I2cScanIo &io) noexcept {
+  return {.context = const_cast<I2cScanIo *>(&io),
+          .read = register_read,
+          .write = nullptr,
+          .delay_ms = nullptr,
+          .millis = nullptr};
 }
 
 template <typename Text>
@@ -1693,16 +1707,26 @@ template <typename Error>
   return failed(ScanOutcome::NoAnswer, Error::WriteNack);
 }
 
-// One helper call. A None step is settled by run_scan(), which knows
-// whether a presence probe answered.
+// One helper call.
 [[nodiscard]] inline StepAnswer run_probe(const I2cScanIo &io,
                                           const ScanStep &step) noexcept {
   const auto climate = command_io<ClimateIo>(io);
   switch (step.probe) {
   case ScanProbe::None:
-    return {.outcome = ScanOutcome::Unconfirmed,
-            .detail = 0,
-            .part = std::nullopt};
+    break; // the table refuses a row with no solo helper
+  case ScanProbe::Ltr553: {
+    const Ltr553 light(ltr553_io(io));
+    const auto id = light.identify();
+    if (!id)
+      return failed(id.error() == Ltr553Error::IdReadFailed
+                        ? ScanOutcome::NoAnswer
+                        : ScanOutcome::Unrecognized,
+                    id.error());
+    auto part = found(step.address, ScanFamily::Ltr553, 0);
+    part.id = id->part_id;
+    part.revision = static_cast<std::uint8_t>(id->part_id & 0x0Fu);
+    return found_answer(part);
+  }
   case ScanProbe::Max17048Version: {
     const Max17048 gauge(max17048_io(io));
     const auto version = gauge.read_version();
@@ -1896,9 +1920,9 @@ template <typename Error>
 
 // Runs a plan from plan_scan(). For each address in plan order it runs the
 // warm-boot prepares the plan asks for, then the presence probe when `io`
-// has one, then each step until one finds a part. A declared part with no
-// confirm read is Confirmed by the presence probe, or Unconfirmed with no
-// traffic when there is none. `now_ms` is a monotonic millisecond clock,
+// has one, then each step until one finds a part. A declared MAX17048 or
+// AHT that answers its confirm read is Confirmed and takes the declared
+// member. `now_ms` is a monotonic millisecond clock,
 // used only for a SEN6x warm-boot stop. On a 64-bit host the report takes
 // 1960 bytes and the plan 608, so a board may keep both static rather
 // than on a small task stack.
@@ -1942,14 +1966,9 @@ run_scan(const ScanPlan &plan, const I2cScanIo &io,
         continue;
       }
       auto answer = scan_detail::run_probe(io, step);
-      if (step.probe == ScanProbe::None && step.declared) {
-        answer.outcome =
-            present ? ScanOutcome::Confirmed : ScanOutcome::Unconfirmed;
-        answer.part = scan_detail::found(address, *step.declared, 0);
-      }
       if (answer.part && step.declared &&
-          answer.outcome != ScanOutcome::Found) {
-        // Confirmed or Unconfirmed, the member is the board's.
+          answer.outcome == ScanOutcome::Confirmed) {
+        // A confirm read does not name the member, so it is the board's.
         answer.part->variant = step.declared_variant;
         answer.part->declared = true;
       }

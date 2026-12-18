@@ -52,7 +52,7 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `aht2x.h` | Aosong AHT10, AHT20, AHT21 | Power-on calibration check, the AHT10 initialize and soft reset commands, measurement with CRC where the part sends one, busy and calibration flags. The AHT20 follows its May 2021 data sheet |
 | `climate_common.h` | Temperature and humidity sensors | `ClimateIo`, `climate_crc8` with the start value each part uses, `ClimateCapabilities` and the humidity crop |
 | `climate_identify.h` | Shared addresses 0x40, 0x44, 0x45, 0x46 | `identify_0x40()`, `identify_0x44()`, `identify_0x45()` and `identify_0x46()`, which name the family at an address with read-only commands |
-| `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
+| `ltr553.h` | Lite-On LTR-553ALS-WA | Read-only `identify()`, setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
 | `bosch_common.h` | Bosch Sensortec sensors | `BoschIo`, the read and write callbacks shared by the Bosch headers, and checked 64-bit arithmetic for the integer formulas |
 | `bme280.h` | Bosch BMP280, BME280 | Chip id, trim words, the datasheet integer compensation of temperature, pressure and humidity, typed oversampling, filter and standby, forced and normal mode, typical and maximum measurement time |
@@ -462,16 +462,18 @@ The planner knows every (address, family) pair in `kScanTable`, which the build 
 | `Imu` | 0x69, 0x6B | SEN5x, SPS30, SEN6x | A BMI270 at 0x69 or a QMI8658A at 0x6B takes each Sensirion command as a write to register 0xD0 |
 | `RegisterCodec` | 0x40, 0x41 | SHT2x, HDC1080 | A part with a writable register 0xFC, such as an ES7210, takes 0xFC 0xC9 as a register write |
 | `Mcp4725Dac` | 0x62 | SCD4x | The SCD4x writes are MCP4725 Fast Mode writes that power its output down until a power cycle |
-| `GpioExpander` | 0x59 | SGP4x | An AW9523B takes the serial command as a write to its reserved register 0x36 |
+| `GpioExpander` | 0x23, 0x59 | LTR553, SGP4x | An AW9523B takes the serial command as a write to its reserved register 0x36. A PCF8574 or MCP23017 at 0x23 was not checked against the LTR553 pointer byte 0x86 |
 | `TouchController` | 0x5D | SFA30 | MPR121 and GT911 parts were not checked |
 | `SerialMemory` | 0x52, 0x53 | ENS160 | An EEPROM, FRAM, LTR390, Nunchuck or seesaw board was not checked |
+| `Bh1750Light` | 0x23 | LTR553 | A BH1750 with ADDR low takes one byte opcodes, and the pointer bytes 0x86 and 0x87 were not checked against them |
 
 The default rules follow.
 
 - A hazard is assumed present until the board lists it in `absent`, so every risky probe is opt in. With an empty `ScanBoard` only 0x44, 0x45, 0x47 and 0x61 are probed.
 - `absent` means no such part at any address the planner may probe. A part at a reserved address does not count, so a board with a TCA9548A at 0x70 reserves 0x70 and may still rule out `I2cSwitch`.
 - A reserved address is never touched.
-- `ltr553.h` and `max17048.h` have no `identify()`, and no read can name an AHT10, AHT20 or AHT21. The planner skips these as `NotIdentifiable` until the board declares them. An AHT needs its variant. A declared MAX17048 is confirmed by one VERSION read and a declared AHT by one status read.
+- The LTR553 is found by `Ltr553::identify()`, which reads PART_ID and then MANUFAC_ID and writes no register. It runs once the board rules out `GpioExpander` and `Bh1750Light`.
+- No read can name a MAX17048 or an AHT10, AHT20 or AHT21. The MAX17048 VERSION register holds the production version of the IC, not a part id, and its datasheet has no other id. An AHT gives one status byte. The planner skips these as `NotIdentifiable`, and the board firmware developer declares them. An AHT needs its variant. A declared MAX17048 is confirmed by one VERSION read and a declared AHT by one status read.
 - A declared part settles its address. Only its own family runs there, and the other families there are skipped as `Declared`. Two parts cannot share one address, so the hazards there no longer apply.
 - Read-only probes go before command writes at one address, so at 0x46 the BMP5xx register reads go before the SHT4x command. A step that finds its part ends the probing at that address.
 - The SCD4x and SEN6x warm-boot prepares write to the sensor and run only when `warm_boot` turns them on. A sleeping SPS30 reads as an empty address. Wake it first.
@@ -505,10 +507,10 @@ void scan_at_boot() {
 
 | Address | Plan | Result on this bus |
 | :--- | :--- | :--- |
-| 0x23, 0x38 | `NotIdentifiable` | not touched |
+| 0x38 | `NotIdentifiable` | not touched |
 | 0x36 | `Reserved` | not touched |
 | 0x3C | not in the table | not touched |
-| 0x40, 0x41, 0x46, 0x52, 0x53, 0x59, 0x5D, 0x62, 0x76, 0x77 | `HazardPossible` | not touched |
+| 0x23, 0x40, 0x41, 0x46, 0x52, 0x53, 0x59, 0x5D, 0x62, 0x76, 0x77 | `HazardPossible` | not touched |
 | 0x44, 0x45 | `identify_0x44()`, `identify_0x45()` | `NoAnswer` |
 | 0x47 | `identify_bosch()` | `NoAnswer` |
 | 0x61 | `Scd30::identify()` | `NoAnswer` |
@@ -517,7 +519,7 @@ void scan_at_boot() {
 
 `I2cScanIo` has one optional callback, `probe`, which sends the address with the write bit and nothing else. An address that NACKs it gets no other traffic. That is the SMBus Quick Command (SMBus 3.3, 6.5.1), and some SMBus devices take it as a command to switch something on or off. Leave `probe` empty when the bus may hold one.
 
-`ScanOutcome` says what each step learned. `Found`, `Confirmed`, `Unconfirmed` and `Conflict` add a part to the report. `Unconfirmed` is a declared LTR553 with no `probe`, which nothing can check, so the report holds the board's word for it. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
+`ScanOutcome` says what each step learned. `Found`, `Confirmed` and `Conflict` add a part to the report. `Confirmed` is a declared MAX17048 or AHT that answered its confirm read, and its member is the board's. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
 
 What the planner does not know.
 

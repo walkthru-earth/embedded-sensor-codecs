@@ -181,6 +181,7 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(sgp4x_dropped_result "nodiscard")
         embedded_sensor_codecs_refused(sfa30_dropped_result "nodiscard")
         embedded_sensor_codecs_refused(ens160_dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(ltr553_dropped_identity "nodiscard")
         embedded_sensor_codecs_refused(sgp4x_short_reply "decode_words")
         embedded_sensor_codecs_refused(ens160_short_values "decode_values")
         # GCC and clang both say "constraints not satisfied" for a failed
@@ -248,6 +249,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(scan_group_hazards_differ
             "scan_table_group_hazards_differ[(']")
         embedded_sensor_codecs_refused(scan_probe_wrong
+            "scan_table_probe_wrong[(']")
+        embedded_sensor_codecs_refused(scan_row_without_helper
             "scan_table_probe_wrong[(']")
         # GCC and clang both print the static_assert message after
         # "static assertion failed" on one line.

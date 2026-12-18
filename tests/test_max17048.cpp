@@ -346,6 +346,10 @@ static_assert(codecs::Max17048ModelCalibration{}.rcomp0 == 0x97);
 static_assert(!codecs::Max17048ModelCalibration{}.loaded);
 } // namespace
 
+static_assert(codecs::Max17048::kAddresses.size() == 1 &&
+              codecs::Max17048::kAddresses[0] == 0x36 &&
+              codecs::Max17048::kAddress == 0x36);
+
 int main() {
   decode_bounds();
   bus_reads();

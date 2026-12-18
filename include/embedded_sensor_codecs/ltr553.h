@@ -42,10 +42,11 @@ struct Ltr553Io {
   std::uint32_t (*millis)(void *context) = nullptr;
 };
 
-// Why begin() failed. Success is the value side of std::expected.
+// Why begin() or identify() failed. Success is the value side of
+// std::expected.
 enum class [[nodiscard]] Ltr553Error : std::uint8_t {
   IoUnset = 1,      // a callback is missing, no bus traffic at all
-  IdReadFailed = 2, // the part and manufacturer id read failed
+  IdReadFailed = 2, // the part or manufacturer id read failed
   WrongId = 3,      // the ids are not 0x92 and 0x05
   WriteFailed = 4,  // a setup write failed, standby was sent after it
 };
@@ -64,9 +65,19 @@ enum class [[nodiscard]] Ltr553Error : std::uint8_t {
   return "unknown";
 }
 
+// What identify() found. The LTR-553 has no serial number. PART_ID holds
+// the part number in bits 7:4 and the revision in bits 3:0 (datasheet
+// p. 20).
+struct Ltr553Identity {
+  std::uint8_t part_id = 0;
+  std::uint8_t manufacturer_id = 0;
+};
+
 class Ltr553 {
 public:
   static constexpr std::uint8_t kAddress = 0x23; // 7-bit
+  // The one 7-bit address, datasheet p. 12.
+  static constexpr std::array<std::uint8_t, 1> kAddresses{kAddress};
   // VDD settling time before the first transaction, datasheet.
   static constexpr std::uint32_t kPowerUpMs = 100;
   // No reading is taken this long after begin(), the first ALS conversion
@@ -108,6 +119,30 @@ public:
   }
 
   [[nodiscard]] constexpr bool available() const noexcept { return available_; }
+
+  // Reads PART_ID at 0x86 and wants 0x92, then MANUFAC_ID at 0x87 and wants
+  // 0x05 (datasheet p. 13 and p. 20). Both are read-only registers. It
+  // needs only `read`, writes no register and leaves the mode as it was,
+  // so it may run before begin() or on a part that is already measuring.
+  // It does not wait kPowerUpMs, the caller does after a power on. It stops
+  // after the first byte that does not match, so a different part at 0x23
+  // sees one register pointer write of 0x86 and one read.
+  [[nodiscard]] std::expected<Ltr553Identity, Ltr553Error>
+  identify() const noexcept {
+    if (io_.read == nullptr)
+      return std::unexpected(Ltr553Error::IoUnset);
+    std::array<std::uint8_t, 1> part{};
+    if (!read_register(kRegPartId, part))
+      return std::unexpected(Ltr553Error::IdReadFailed);
+    if (part[0] != kPartId)
+      return std::unexpected(Ltr553Error::WrongId);
+    std::array<std::uint8_t, 1> maker{};
+    if (!read_register(kRegManufacturerId, maker))
+      return std::unexpected(Ltr553Error::IdReadFailed);
+    if (maker[0] != kManufacturerId)
+      return std::unexpected(Ltr553Error::WrongId);
+    return Ltr553Identity{.part_id = part[0], .manufacturer_id = maker[0]};
+  }
 
   // A snapshot, not an average over the caller's sample interval. It never
   // waits for a conversion and never returns an earlier call's values. The
@@ -156,6 +191,7 @@ private:
   static constexpr std::uint8_t kRegAlsControl = 0x80;
   static constexpr std::uint8_t kRegPsControl = 0x81;
   static constexpr std::uint8_t kRegPartId = 0x86;
+  static constexpr std::uint8_t kRegManufacturerId = 0x87;
   static constexpr std::uint8_t kRegAlsData = 0x88;
   static constexpr std::uint8_t kRegStatus = 0x8c;
   static constexpr std::uint8_t kRegPsData = 0x8d;

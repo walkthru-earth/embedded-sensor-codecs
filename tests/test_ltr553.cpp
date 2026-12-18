@@ -163,9 +163,63 @@ void test_readings() {
   io.fail_read = -1;
   CHECK(sensor.read().als_valid); // Transient I/O failures can recover.
 }
+
+void test_identify() {
+  static_assert(codecs::Ltr553::kAddresses.size() == 1 &&
+                codecs::Ltr553::kAddresses[0] == codecs::Ltr553::kAddress);
+  {
+    // One byte each from 0x86 and 0x87, no write, no wait, no clock.
+    FakeIo io;
+    codecs::Ltr553Io callbacks{.context = &io, .read = FakeIo::read};
+    const codecs::Ltr553 sensor{callbacks};
+    const auto identity = sensor.identify();
+    CHECK(identity.has_value());
+    CHECK(identity->part_id == 0x92 && identity->manufacturer_id == 0x05);
+    CHECK((io.reads == std::vector<std::uint8_t>{0x86, 0x87}));
+    CHECK(io.writes.empty());
+    CHECK(io.clock == 0);
+    CHECK(!sensor.available());
+  }
+  {
+    // A wrong part number stops before 0x87.
+    FakeIo io;
+    io.registers[0x86] = 0x93;
+    const codecs::Ltr553 sensor{io.callbacks()};
+    CHECK(sensor.identify().error() == Ltr553Error::WrongId);
+    CHECK((io.reads == std::vector<std::uint8_t>{0x86}));
+  }
+  {
+    FakeIo io;
+    io.registers[0x87] = 0x06;
+    const codecs::Ltr553 sensor{io.callbacks()};
+    CHECK(sensor.identify().error() == Ltr553Error::WrongId);
+    CHECK((io.reads == std::vector<std::uint8_t>{0x86, 0x87}));
+  }
+  for (const int reg : {0x86, 0x87}) {
+    FakeIo io;
+    io.fail_read = reg;
+    const codecs::Ltr553 sensor{io.callbacks()};
+    CHECK(sensor.identify().error() == Ltr553Error::IdReadFailed);
+  }
+  {
+    const codecs::Ltr553 sensor{codecs::Ltr553Io{}};
+    CHECK(sensor.identify().error() == Ltr553Error::IoUnset);
+  }
+  {
+    // identify() leaves a running part as it was.
+    FakeIo io;
+    codecs::Ltr553 sensor{io.callbacks()};
+    CHECK(sensor.begin().has_value());
+    const auto writes = io.writes.size();
+    CHECK(sensor.identify().has_value());
+    CHECK(io.writes.size() == writes);
+    CHECK(sensor.available());
+  }
+}
 } // namespace
 
 int main() {
   test_setup();
   test_readings();
+  test_identify();
 }
