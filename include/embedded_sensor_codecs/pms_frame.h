@@ -402,9 +402,14 @@ struct PmsCommandAnswer {
 // - A PMS5003T in hot, dry and dusty air, where the >2.5 um count is at least
 //   10 x the temperature and the humidity in % is at most the temperature in
 //   C, contradicts neither six-bin layout. Without a reference the lock waits.
-// - A six-bin sensor that sends 0 in word 13 (V2.3 calls it reserved) and a
-//   PMS5003S reading 0 formaldehyde look the same. Neither locks.
-// - A PMS5003S locks only after its formaldehyde crosses a multiple of
+// - When Pms5003s stays a candidate. Against a six-bin sensor or a PMS5003T
+//   it is ruled out only by word 13 above 2000. A version byte of 0x08 or
+//   more (0x98 gives 38912) does that within three updates. Word 13 at or
+//   below 2000 (0x07D0) never contradicts it, which means a version byte of
+//   0x00 to 0x06, or 0x07 with an error byte up to 0xD0. The V2.3 manual
+//   calls word 13 reserved, so an old unit may send 0. Against such a unit
+//   Pms5003s stays a candidate and neither layout locks. Pin the variant.
+// - A real PMS5003S locks only after its formaldehyde crosses a multiple of
 //   256 ug/m3 three times, the only documented way to contradict Pmsx003.
 // - A clone or a faulty sensor that breaks the assumptions above can be
 //   locked wrongly. The explicit variant pin stays the override.
@@ -651,7 +656,10 @@ public:
   // already pushed. Within Pmsx003 the model cannot be identified.
   [[nodiscard]] std::expected<PmsIdentity, PmsError> identify() const noexcept;
   // Forgets the detection evidence, for a sensor that may have been swapped.
-  // Keeps the counters and any partial frame.
+  // Keeps the counters and any partial frame. The detector also restarts by
+  // itself on every new wake stamp in PmsContext, so a caller that passes
+  // its wake (boot, a wake command or the rewake after a silence) needs no
+  // call here on a wake.
   void reset_detection() noexcept;
 
 private:
