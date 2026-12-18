@@ -1,7 +1,207 @@
 # embedded-sensor-codecs
 
-Bus agnostic C++23 sensor codecs for ESP-IDF and host builds, by
-[Walkthru.Earth](https://walkthru.earth). Licensed under CC-BY-4.0, see
-[`LICENSE`](LICENSE).
+[![License: CC BY 4.0](https://img.shields.io/badge/License-CC_BY_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by/4.0/)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://isocpp.org/)
+[![ESP-IDF](https://img.shields.io/badge/ESP--IDF-6.1.1%20on%20ESP32--S3-red.svg)](https://docs.espressif.com/projects/esp-idf/)
 
-The code lands through a pull request. This file is a placeholder until then.
+Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x I2C words, drive the LTR-553 light sensor and the MAX17048 fuel gauge over callbacks you pass in, and map OpenSensor sensor module columns at build time. Every fallible call returns `std::expected`. Nothing throws, allocates or owns a bus.
+
+Built and maintained by **[Walkthru.Earth](https://walkthru.earth)** for the [OpenSensor](https://github.com/walkthru-earth/opensensor-space-firmware) environmental sensors, where this code ran first.
+
+## Verification status
+
+| Target | ESP-IDF | Status |
+| :--- | :--- | :--- |
+| ESP32-S3 | 6.1.1 (commit `051e4c4e`) | The only target CI builds. This release has not run on a board yet |
+| Any other chip | | Not verified and not claimed |
+
+The manifest has no `targets` list, as in [embedded-h3-location](https://github.com/walkthru-earth/embedded-h3-location), so the component manager and the registry do not limit the chip. That is not a claim of support. CI builds only for ESP32-S3, and this release has not run on any board yet, ESP32-S3 included. The same code runs in the OpenSensor firmware under its own headers, but that is not a bench record of this library. Other chips are not blocked, but nothing has built or run there.
+
+CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinned by digest, builds it again from a second checkout path and compares the images, and runs the host tests in Debug and Release with ASan and UBSan.
+
+| Toolchain | Where it ran |
+| :--- | :--- |
+| GCC 15.2.0 (`esp-15.2.0_20251204`), `-std=gnu++23` | ESP-IDF 6.1.1 example build, local and CI |
+| GCC 14, `-std=c++23` | CI host tests on Ubuntu 24.04 |
+| Apple clang 21 with libc++, `-std=c++23` | Local host tests on macOS |
+
+The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. libstdc++ defines that value from GCC 13 and libc++ from LLVM 17. Older libraries stop at the `#error` in `version.h`. GCC 13 and LLVM 17 were not run here, the table above lists what did run.
+
+## What is in it
+
+| Header | Part | What it does |
+| :--- | :--- | :--- |
+| `pms_frame.h` | Plantower PMSA003, PMS5003T | Streaming parser for the 32-byte UART frame, with length and checksum counters. The caller names the model, so PMS5003T temperature and humidity never read as particle counts |
+| `pms_status.h` | Plantower | Row status from a sighting (missing, warming, stale, sensor error, valid), frame age and the rewake after a silence. All numbers are arguments |
+| `sen6x.h` | Sensirion SEN6x, SEN63C decode | I2C framing with CRC-8, SEN63C measured values, number concentrations, device status, identity text, version, reset, fan cleaning, temperature offset, altitude, CO2 self calibration, and the 24 s CO2 conditioning window |
+| `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
+| `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
+| `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()` and `resolve()`, which map a module's column names to your column table at build time |
+| `version.h` | | Release number and the C++23 check |
+
+```mermaid
+flowchart LR
+  subgraph Yours["Your firmware"]
+    Bus["I2C or UART driver<br/>pins, controller, lock"]
+    Policy["Policy<br/>warm-up, staleness, cadence"]
+    Row["Rows and columns"]
+  end
+  subgraph Lib["embedded-sensor-codecs"]
+    Io["Io callbacks"]
+    Codec["Framing, CRC,<br/>scaling, flags"]
+    Status["pms_status classify"]
+    Resolve["module.h resolve"]
+  end
+  Bus --> Io --> Codec --> Row
+  Policy --> Status --> Row
+  Resolve --> Row
+```
+
+The library never starts a bus, picks a pin, spawns a task or logs. Each driver takes a small struct of function pointers and a `context`, and one call is one whole I2C transaction.
+
+## Add it to a project
+
+### ESP-IDF
+
+For a git dependency the [IDF Component Manager](https://docs.espressif.com/projects/idf-component-manager/en/latest/reference/manifest_file.html) reads `version` as a git ref, a tag, branch or commit, not a version range. Pin a release tag once one exists, or a full commit until then.
+
+```yaml
+dependencies:
+  idf: ">=6.1"
+  walkthru-earth/embedded-sensor-codecs:
+    git: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"
+    version: "v1.0.0"
+```
+
+ESP-IDF 6.1 compiles C++ as `gnu++26` by default. That is fine for the public headers. This component compiles its own source as `gnu++23`, so an SDK default change cannot move its dialect. [`examples/basic`](examples/basic) is a minimal project.
+
+### CMake
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  embedded_sensor_codecs
+  GIT_REPOSITORY https://github.com/walkthru-earth/embedded-sensor-codecs.git
+  GIT_TAG v1.0.0
+)
+FetchContent_MakeAvailable(embedded_sensor_codecs)
+target_link_libraries(my_app PRIVATE walkthru_earth::embedded_sensor_codecs)
+```
+
+`add_subdirectory(embedded-sensor-codecs)` works the same way for a local checkout. The target requires C++23 and passes that to your code.
+
+## Usage
+
+### A Plantower frame
+
+```cpp
+#include <embedded_sensor_codecs/pms_frame.h>
+
+namespace pms = embedded_sensor_codecs::plantower;
+
+pms::Parser parser{pms::Model::Pms5003t};
+
+void on_uart_byte(std::uint8_t byte) {
+  if (const auto frame = parser.push(byte)) {
+    // frame->atmospheric_pm25, frame->temperature_deci_c, ...
+  }
+}
+```
+
+### A SEN63C over your I2C
+
+```cpp
+#include <embedded_sensor_codecs/sen6x.h>
+
+namespace esc = embedded_sensor_codecs;
+
+// Your bus. One call is one whole transaction, false on NACK or bus error.
+bool sen_write(void *bus, std::uint8_t address, std::span<const std::uint8_t> data);
+bool sen_read(void *bus, std::uint8_t address, std::span<std::uint8_t> data);
+void sen_delay(void *bus, std::uint32_t ms);
+
+esc::Sen6x sensor{{.context = my_bus, .write = sen_write, .read = sen_read, .delay_ms = sen_delay}};
+
+void sample(std::uint32_t now_ms) {
+  if (const auto started = sensor.start_continuous_measurement(now_ms); !started)
+    std::printf("start %s\n", esc::sen6x_error_name(started.error()));
+  const auto values = sensor.read_sen63c_values();
+  if (!values) return;
+  // values->pm25_ug_m3 and the others are empty on the sensor's unknown value.
+  const float pm25 = values->pm25_ug_m3.value_or(NAN);
+}
+```
+
+Never call `.value()` on a result. Under `-fno-exceptions` it aborts on the device. Test the result, then use `*`, `->` or `value_or()`.
+
+### Module columns
+
+`resolve()` takes a module's `kColumns` and any table whose rows have a `name`, and gives each column's index at build time. A column missing from the table stops the build with `module_column_missing_from_board_fields` in the diagnostic.
+
+```cpp
+#include <embedded_sensor_codecs/module.h>
+
+struct Field { const char *name; /* your type, unit ... */ };
+constexpr std::array<Field, 3> kFields{{{"temperature_c"}, {"pressure_hpa"}, {"relative_humidity_percent"}}};
+constexpr std::array<std::string_view, 2> kColumns{"relative_humidity_percent", "temperature_c"};
+constexpr auto kSlots = embedded_sensor_codecs::resolve(kColumns, std::span{kFields});
+static_assert(kSlots == embedded_sensor_codecs::Slots<2>{2, 0});
+```
+
+## Errors
+
+| Enum | Values |
+| :--- | :--- |
+| `Sen6xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `RestartTooSoon`, `OutOfRange`, `ConditioningWindow` |
+| `Ltr553Error` | `IoUnset`, `IdReadFailed`, `WrongId`, `WriteFailed` |
+| `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
+| `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
+
+`sen6x_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+
+## Migrating from the OpenSensor firmware headers
+
+The firmware kept this code in `firmware/common/sensors/src/` and `firmware/common/logger/src/os_sensor_module.h`. Behaviour, bus traffic, scaling and every decoded value are the same. The API follows the firmware C++ rules, so some calls changed.
+
+| Firmware | This library |
+| :--- | :--- |
+| `#include "pms_frame.h"`, `namespace plantower` | `#include <embedded_sensor_codecs/pms_frame.h>`, `namespace embedded_sensor_codecs::plantower` |
+| `bool Parser::push(std::uint8_t, Frame &)` | `std::optional<Frame> Parser::push(std::uint8_t)` |
+| `#include "pms_status.h"` | `#include <embedded_sensor_codecs/pms_status.h>`, same functions |
+| `#include "os_sen6x.h"`, `namespace opensensor` | `#include <embedded_sensor_codecs/sen6x.h>`, `namespace embedded_sensor_codecs`, same API |
+| `Ltr553Io::read(void *, addr, reg, std::uint8_t *, std::size_t)` | `Ltr553Io::read(void *, addr, reg, std::span<std::uint8_t>)` |
+| `bool Ltr553::begin()` | `std::expected<void, Ltr553Error> Ltr553::begin()` |
+| `Max17048Io::read` and `write` with pointer and size | the same with `std::span<std::uint8_t>` and `std::span<const std::uint8_t>` |
+| `bool Max17048::read_version(std::uint16_t &)` | `std::expected<std::uint16_t, Max17048Error> Max17048::read_version()` |
+| `Max17048ClearResult` enum | `Max17048ClearResult` is `std::expected<Max17048ResetIndicator, Max17048Error>`. `clear_result_name()` returns the same words |
+| `Max17048ModelCalibration::model` as `std::uint8_t[64]` | `std::array<std::uint8_t, 64>` |
+| `ossensor::InitErrorCode`, `init_error`, `Slot`, `Slots`, `kNoSlot`, `resolve` | the same names in `embedded_sensor_codecs` |
+
+`ossensor::Module`, `init_module`, `init_all`, `Writer` and the slot write helpers stay in the firmware, because they take its row and field types. The generated `<id>_module.h` headers stay there too, next to the manifests they come from.
+
+## Reproducible images
+
+With `EMBEDDED_SENSOR_CODECS_MAP_PATHS` on, the default, CMake adds `-ffile-prefix-map` so this checkout becomes `embedded-sensor-codecs` and its build directory becomes `embedded-sensor-codecs-build`. The checkout map is public, because your debug info names the header directory. Turn it off with `-DEMBEDDED_SENSOR_CODECS_MAP_PATHS=OFF` if you map paths yourself. The code never uses `__FILE__`.
+
+CI builds `examples/basic` with `CONFIG_APP_REPRODUCIBLE_BUILD=y` from two checkout paths on every pull request, compares the two `.bin` files and checks that neither `.bin` nor `.elf` holds a checkout path. The IDF Component Manager finds an `override_path` component by its directory name, so keep the checkout folder named `embedded-sensor-codecs`.
+
+## Develop
+
+```bash
+cmake --preset dev        # Debug, ASan and UBSan, writes build/compile_commands.json for clangd
+cmake --build --preset dev
+ctest --preset dev
+cmake --preset release && cmake --build --preset release && ctest --preset release
+```
+
+The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a dropped `[[nodiscard]]` result and a CRC word of the wrong size, and check the diagnostic names the reason.
+
+## License and attribution
+
+All code in this repository is Walkthru.Earth code, licensed under the **Creative Commons Attribution 4.0 International Public License (CC-BY-4.0)**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+> **Attribution.** Any application, firmware image, product, dataset or document that uses `embedded-sensor-codecs` must credit **Walkthru.Earth** ([https://walkthru.earth](https://walkthru.earth)) in a visible place. For example
+>
+> *"Sensor codecs by [Walkthru.Earth](https://walkthru.earth) (`walkthru-earth/embedded-sensor-codecs`), licensed under CC-BY-4.0."*
+
+There is no third-party code. The drivers were written from the public datasheets, and no Sensirion, Plantower, Lite-On or Analog Devices driver code is copied. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) records the origin of every file and the datasheets cited.
