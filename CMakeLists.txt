@@ -224,15 +224,16 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "module_rename_column_repeated")
         # A fixed extent span refuses a buffer of the wrong size. Clang
         # prints "no viable conversion from" and GCC "cannot convert", both
-        # name the array and the span on one line.
+        # name the array and the span on one line. GCC may quote them with
+        # UTF-8 quotes, so the needle matches no quote character.
         embedded_sensor_codecs_refused(bme280_short_calibration
-            "array<unsigned char, 25>'.? to 'std::span<const")
+            "array<unsigned char, 25>.* to .*span<const")
         embedded_sensor_codecs_refused(bme68x_short_field
-            "array<unsigned char, 16>'.? to 'std::span<const")
+            "array<unsigned char, 16>.* to .*span<const")
         embedded_sensor_codecs_refused(bmp3xx_short_trim
-            "array<unsigned char, 20>'.? to 'std::span<const")
+            "array<unsigned char, 20>.* to .*span<const")
         embedded_sensor_codecs_refused(bmp5xx_short_data
-            "array<unsigned char, 5>'.? to 'std::span<const")
+            "array<unsigned char, 5>.* to .*span<const")
         embedded_sensor_codecs_refused(bosch_dropped_identity "nodiscard")
         # GCC and clang both print the static_assert message after
         # "static assertion failed" on one line.
