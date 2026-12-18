@@ -131,8 +131,9 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             target_compile_options(${name} PRIVATE ${esc_warnings})
             add_test(NAME ${name} COMMAND ${name})
         endfunction()
-        foreach(esc_test IN ITEMS test_pms_frame test_pms_status test_sen6x
-                test_sen6x_family test_sps30 test_sen5x test_sensirion_0x69
+        foreach(esc_test IN ITEMS test_pms_frame test_pms_answer test_pms_status
+                test_sen6x test_sen6x_family test_sps30 test_sen5x
+                test_sensirion_0x69
                 test_ltr553 test_max17048 test_sgp4x test_sfa30 test_ens160
                 test_scd4x test_scd30 test_senseair_s8 test_mhz19 test_module
                 test_sht4x test_sht3x test_sht2x test_hdc1080 test_aht2x
@@ -169,6 +170,7 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "module_column_missing_from_board_fields")
         embedded_sensor_codecs_refused(dropped_result "nodiscard")
         embedded_sensor_codecs_refused(dropped_pms_identity "nodiscard")
+        embedded_sensor_codecs_refused(dropped_pms_answer_check "nodiscard")
         embedded_sensor_codecs_refused(short_crc_word "sen6x_crc8")
         embedded_sensor_codecs_refused(dropped_sen5x_identify "nodiscard")
         embedded_sensor_codecs_refused(dropped_sps30_identify "nodiscard")

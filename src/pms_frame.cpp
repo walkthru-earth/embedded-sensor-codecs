@@ -24,7 +24,7 @@ std::uint16_t Parser::word_at(std::size_t offset) const noexcept {
 
 bool Parser::length_accepted(std::uint16_t length) const noexcept {
   if (length == kAnswerLength)
-    return true;
+    return answer_accepted();
   if (pinned_)
     return length == layout_of(*pinned_).length;
   return std::ranges::any_of(kPmsLayouts, [length](const PmsLayout &layout) {
@@ -61,19 +61,52 @@ void Parser::consume(std::size_t bytes) noexcept {
   used_ -= bytes;
 }
 
+// A candidate with length word 4 is an answer only inside the window, and
+// only for the command noted. The command byte is checked as soon as it is
+// in, so a wrong one is refused like any other length.
+bool Parser::answer_accepted() const noexcept {
+  if (answer_bytes_left_ == 0)
+    return false;
+  return used_ < 5 || buffer_[4] == answer_command_;
+}
+
+// Records the whole answer at the front of the buffer and closes the window.
+void Parser::take_answer() noexcept {
+  ++command_answers_;
+  last_answer_ = PmsCommandAnswer{.command = buffer_[4], .data = buffer_[5]};
+  answer_bytes_left_ = 0;
+  consume(4U + kAnswerLength);
+}
+
+void Parser::note_command_sent(const PmsCommandFrame &command) noexcept {
+  if (!pms_command_expects_answer(command))
+    return;
+  answer_command_ = command[2];
+  answer_bytes_left_ = kAnswerWindowBytes;
+}
+
 std::optional<Frame> Parser::push(std::uint8_t byte) noexcept {
-  if (used_ == 0 && byte != 0x42)
-    return std::nullopt;
-  buffer_[used_++] = byte;
-  return try_complete(nullptr);
+  return feed(byte, nullptr);
 }
 
 std::optional<Frame> Parser::push(std::uint8_t byte,
                                   const PmsContext &context) noexcept {
-  if (used_ == 0 && byte != 0x42)
-    return std::nullopt;
-  buffer_[used_++] = byte;
-  return try_complete(&context);
+  return feed(byte, &context);
+}
+
+// The window counts every byte pushed, noise before a header included. The
+// byte that ends an answer is still inside, because the count drops after
+// the byte is handled.
+std::optional<Frame> Parser::feed(std::uint8_t byte,
+                                  const PmsContext *context) noexcept {
+  std::optional<Frame> frame;
+  if (used_ != 0 || byte == 0x42) {
+    buffer_[used_++] = byte;
+    frame = try_complete(context);
+  }
+  if (answer_bytes_left_ != 0)
+    --answer_bytes_left_;
+  return frame;
 }
 
 // Works on the front of the buffer until it needs more bytes or completes a
@@ -113,9 +146,7 @@ std::optional<Frame> Parser::try_complete(const PmsContext *context) noexcept {
       continue;
     }
     if (length == kAnswerLength) {
-      ++command_answers_;
-      last_answer_ = PmsCommandAnswer{.command = buffer_[4], .data = buffer_[5]};
-      consume(total);
+      take_answer();
       continue;
     }
     if (!pinned_) {
@@ -148,19 +179,18 @@ bool Parser::checksum_ok(std::size_t total) const noexcept {
   return sum == word_at(total - 2);
 }
 
-// After a data frame, records whole command answers that already sit at the
-// front of the buffer, so one is not held back until the next push. Stops
-// at anything else, which the next push handles. A data frame left behind
-// is never complete, because a rejected candidate holds at most 40 bytes and
-// the frame just returned took at least 24 of them.
+// After a data frame, records a whole answer that already sits at the front
+// of the buffer while the window is open, so it is not held back until the
+// next push. The window closes on that answer, so at most one is taken.
+// Anything else waits for the next push, which counts it. A data frame left
+// behind is never complete, because a rejected candidate holds at most 40
+// bytes and the frame just returned took at least 24 of them.
 void Parser::drain_answers() noexcept {
   constexpr std::size_t kAnswerBytes = 4U + kAnswerLength;
-  while (used_ >= kAnswerBytes && buffer_[0] == 0x42 && buffer_[1] == 0x4d &&
-         word_at(2) == kAnswerLength && checksum_ok(kAnswerBytes)) {
-    ++command_answers_;
-    last_answer_ = PmsCommandAnswer{.command = buffer_[4], .data = buffer_[5]};
-    consume(kAnswerBytes);
-  }
+  if (used_ >= kAnswerBytes && buffer_[0] == 0x42 && buffer_[1] == 0x4d &&
+      word_at(2) == kAnswerLength && answer_accepted() &&
+      checksum_ok(kAnswerBytes))
+    take_answer();
 }
 
 Frame Parser::decode(std::uint16_t length) const noexcept {
