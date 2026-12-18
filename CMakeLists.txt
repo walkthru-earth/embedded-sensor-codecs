@@ -183,9 +183,10 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "constraints not satisfied")
         # The 7 word reply against the 9 word SEN66 extent. Clang prints
         # "7>' to 'const array<[...], value_words(...) aka 9>", GCC prints
-        # "7>' to 'const std::array<short unsigned int, 9>".
+        # "7>' to 'const std::array<short unsigned int, 9>". Under a UTF-8
+        # locale GCC quotes with U+2018 and U+2019, so [^ ]* takes any quote.
         embedded_sensor_codecs_refused(sen6x_wrong_value_words
-            "7>' to 'const (std::)?array<[^>]*9>")
+            "7>[^ ]* to [^ ]*const (std::)?array<[^>]*9>")
         # The guard name, then ' (clang) or ( (GCC), so the needle cannot
         # match the negative source's own file name.
         embedded_sensor_codecs_refused(sen6x_unknown_variant_words
