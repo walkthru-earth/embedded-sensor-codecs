@@ -164,6 +164,20 @@ static_assert(skipped(*kExample, 0x36, ScanFamily::Max17048,
                       ScanSkipReason::Reserved));
 static_assert(accounts_for_every_row(*kExample));
 
+// The README's SPS30 declaration. Only the SPS30 probe runs at 0x69, and
+// the SEN5x family there is skipped as Declared.
+constexpr std::array<ScanDeclared, 1> kExampleSps30{
+    {{.address = 0x69, .family = ScanFamily::Sps30, .variant = 0}}};
+constexpr auto kExampleDeclared = codecs::plan_scan(
+    ScanBoard{.reserved = kExampleReserved,
+              .absent = {ScanHazard::Imu},
+              .excluded = {},
+              .declared = kExampleSps30});
+static_assert(kExampleDeclared.has_value());
+static_assert(step_is(*kExampleDeclared, 4, 0x69, ScanProbe::Sps30));
+static_assert(skipped(*kExampleDeclared, 0x69, ScanFamily::Sen5x,
+                      ScanSkipReason::Declared));
+
 // A board that rules out every hazard. Each identifiable pair is probed and
 // the unidentifiable ones stay skipped.
 constexpr auto kOpen =
@@ -984,8 +998,9 @@ void worked_example() {
         (codecs::ScanVersion{.major = 1, .minor = 2}));
   CHECK(!report.sen6x_stopped_ms);
 
-  // The board prefers the SPS30 at 0x69, so it gets 0xD002 first and never
-  // the SEN5x command 0xD014, which its datasheet does not list.
+  // The board prefers the SPS30 at 0x69, so it gets 0xD002 first. The SPS30
+  // answers it, so the SEN5x command 0xD014, which its datasheet does not
+  // list, is never sent. sps30_first_is_order_only() has the fallback.
   CHECK(!sps->commands.empty() && sps->commands[0] == 0xD002);
   CHECK(std::find(sps->commands.begin(), sps->commands.end(), 0xD014) ==
         sps->commands.end());
@@ -1441,6 +1456,21 @@ void later_failure() {
   CHECK(result_at(report, 0x53, ScanProbe::Ens160)->outcome ==
         ScanOutcome::NoAnswer);
   CHECK(!report.found_at(0x52) && !report.found_at(0x6B));
+
+  // Only a write succeeded. A SEN6x that ACKs the product type command,
+  // has nothing to read, and NACKs the product name command. Its helper
+  // ends on WriteNack, and the ACKed write makes the step Unrecognized.
+  SensirionModel write_only(2);
+  write_only.silent = {0xD002};
+  Bus write_bus;
+  write_bus.place(0x6B, write_only);
+  const auto written = run(*kOpen, write_bus);
+  const auto acked = result_at(written, 0x6B, ScanProbe::Sen6x);
+  CHECK(acked && acked->outcome == ScanOutcome::Unrecognized);
+  CHECK(acked->detail == std::to_underlying(codecs::Sen6xError::WriteNack));
+  CHECK(std::find(write_only.commands.begin(), write_only.commands.end(),
+                  0xD014) != write_only.commands.end());
+  CHECK(!written.found_at(0x6B));
 }
 
 // A declared Bosch family runs its own identify() when the shared sequence
@@ -1469,7 +1499,126 @@ void declared_bosch_read_failed() {
   CHECK(part && part->family == ScanFamily::Bme280);
   CHECK(part->variant == std::to_underlying(codecs::Bme280Variant::Bme280));
   CHECK(part->id == 0x60);
+  // The device's own 0xD0 named the family, so it is not the board's.
+  CHECK(!part->declared);
   CHECK(!bme280->violated);
+
+  // A chip id of another family is no evidence for the declared one. A
+  // declared BME68x at 0x76 reads 0x60 from 0xD0 and names nothing.
+  constexpr std::array<ScanDeclared, 1> kBme68x{
+      {{.address = 0x76, .family = ScanFamily::Bme68x, .variant = 0}}};
+  const auto other = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kBme68x});
+  CHECK(other.has_value());
+  const auto mismatch = run(*other, bus);
+  CHECK(result_at(mismatch, 0x76, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::Unrecognized);
+  CHECK(!mismatch.found_at(0x76));
+  // A failed chip id read is no evidence either.
+  bme280->fails = 0xD0;
+  const auto silent = run(*other, bus);
+  CHECK(!silent.found_at(0x76));
+}
+
+// A member the part reports as unknown stays variant 0 with its error,
+// also when the board declared a member. Never guessed.
+void declared_unknown_member() {
+  // 0xD0 is 0x61 and variant_id 0x05 names no BME68x member.
+  auto bme68x = registers({{0xD0, 0x61}, {0x00, 0x00}, {0xF0, 0x05}});
+  // CHIP_ID 0x50 is a BMP581 and REV_ID 0x33 is not 0x32.
+  auto bmp581 = registers({{0x01, 0x50}, {0x02, 0x33}});
+  Bus bus;
+  bus.place(0x76, *bme68x);
+  bus.place(0x47, *bmp581);
+  constexpr std::array<ScanDeclared, 2> kMembers{{
+      {.address = 0x47,
+       .family = ScanFamily::Bmp5xx,
+       .variant = std::to_underlying(codecs::Bmp5xxVariant::Bmp581)},
+      {.address = 0x76,
+       .family = ScanFamily::Bme68x,
+       .variant = std::to_underlying(codecs::Bme68xVariant::Bme680)},
+  }};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kMembers});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+
+  const auto gas = report.found_at(0x76);
+  CHECK(gas && gas->family == ScanFamily::Bme68x);
+  CHECK(gas->variant == 0);
+  CHECK(!gas->declared);
+  const auto gas_step = result_at(report, 0x76, ScanProbe::Bosch);
+  CHECK(gas_step->outcome == ScanOutcome::Found);
+  CHECK(gas_step->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::UnknownVariant));
+
+  const auto pressure = report.found_at(0x47);
+  CHECK(pressure && pressure->family == ScanFamily::Bmp5xx);
+  CHECK(pressure->variant == 0);
+  CHECK(pressure->revision == 0x33);
+  CHECK(!pressure->declared);
+  CHECK(result_at(report, 0x47, ScanProbe::Bosch)->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::UnknownRevision));
+  CHECK(!bme68x->violated && !bmp581->violated);
+}
+
+// Ambiguous id registers and a declared BME68x whose own identify() reads
+// 0x61 and an unknown variant_id. The family is the board's, the member is
+// unknown, and the step keeps UnknownVariant.
+void declared_bme68x_unknown_variant() {
+  auto part = registers({{0xD0, 0x61}, {0x00, 0x60}, {0xF0, 0x05}});
+  Bus bus;
+  bus.place(0x77, *part);
+  for (const std::uint8_t variant :
+       {std::uint8_t{0},
+        std::to_underlying(codecs::Bme68xVariant::Bme680)}) {
+    const std::array<ScanDeclared, 1> declared{
+        {{.address = 0x77, .family = ScanFamily::Bme68x, .variant = variant}}};
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .reserved = {}, .absent = {}, .excluded = {}, .declared = declared});
+    CHECK(plan.has_value());
+    const auto report = run(*plan, bus);
+    const auto found_part = report.found_at(0x77);
+    CHECK(found_part && found_part->family == ScanFamily::Bme68x);
+    CHECK(found_part->variant == 0);
+    CHECK(found_part->id == 0x61);
+    CHECK(found_part->declared);
+    const auto step = result_at(report, 0x77, ScanProbe::Bosch);
+    CHECK(step->outcome == ScanOutcome::Found);
+    CHECK(step->detail ==
+          std::to_underlying(codecs::BoschIdentifyError::UnknownVariant));
+  }
+  CHECK(!part->violated);
+}
+
+// An SPS30 preference changes the order only. A SEN55 at 0x69 fails the
+// SPS30 probe and gets the SEN5x command. A declared SPS30 never sends it.
+void sps30_first_is_order_only() {
+  auto preferred_bus_part = sen55();
+  Bus bus;
+  bus.place(0x69, *preferred_bus_part);
+  const auto report = run(*kExample, bus);
+  CHECK(!preferred_bus_part->commands.empty() &&
+        preferred_bus_part->commands[0] == 0xD002);
+  CHECK(std::find(preferred_bus_part->commands.begin(),
+                  preferred_bus_part->commands.end(),
+                  0xD014) != preferred_bus_part->commands.end());
+  const auto sen = report.found_at(0x69);
+  CHECK(sen && sen->family == ScanFamily::Sen5x);
+
+  auto declared_bus_part = sen55();
+  Bus declared_bus;
+  declared_bus.place(0x69, *declared_bus_part);
+  constexpr std::array<ScanDeclared, 1> kSps30{
+      {{.address = 0x69, .family = ScanFamily::Sps30, .variant = 0}}};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kSps30});
+  CHECK(plan.has_value());
+  const auto declared = run(*plan, declared_bus);
+  CHECK(std::find(declared_bus_part->commands.begin(),
+                  declared_bus_part->commands.end(),
+                  0xD014) == declared_bus_part->commands.end());
+  CHECK(!declared.found_at(0x69));
 }
 
 void names() {
@@ -1512,6 +1661,9 @@ int main() {
   ltr553_wrong_maker();
   later_failure();
   declared_bosch_read_failed();
+  declared_unknown_member();
+  declared_bme68x_unknown_variant();
+  sps30_first_is_order_only();
   warm_boot();
   scd4x_variant_unavailable();
   asleep_sps30();

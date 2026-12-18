@@ -1590,6 +1590,9 @@ struct StepAnswer {
   ScanOutcome outcome = ScanOutcome::NoAnswer;
   std::uint8_t detail = 0;
   std::optional<ScanFound> part{};
+  // The part named its family and reported a member or revision the header
+  // does not know. A declared member never replaces that variant 0.
+  bool member_unknown = false;
 };
 
 template <typename Error>
@@ -1679,9 +1682,12 @@ from_bosch_variant(BoschVariant variant) noexcept {
   return {ScanFamily::Bme280, 0};
 }
 
-// The part the declared Bosch family's own identify() names, reading only
-// that family's id registers. Empty when it names none.
-[[nodiscard]] inline std::optional<ScanFound>
+// The answer of the declared Bosch family's own identify(), which reads
+// only that family's id registers. A BME68x whose chip id the helper read
+// as 0x61 and whose variant_id names no member is that family with variant
+// 0 and UnknownVariant in the detail. A failed or other chip id names
+// nothing. Empty when the helper names no part of the family.
+[[nodiscard]] inline std::optional<StepAnswer>
 bosch_family_part(const BoschIo &bosch, std::uint8_t address,
                   ScanFamily family) noexcept {
   const auto make = [&](std::uint8_t variant, std::uint8_t chip_id) {
@@ -1692,24 +1698,32 @@ bosch_family_part(const BoschIo &bosch, std::uint8_t address,
   switch (family) {
   case ScanFamily::Bme280:
     if (const auto id = Bme280::identify(bosch, address); id)
-      return make(std::to_underlying(id->variant), id->chip_id);
+      return found_answer(make(std::to_underlying(id->variant), id->chip_id));
     break;
-  case ScanFamily::Bme68x:
-    if (const auto id = Bme68x::identify(bosch, address); id)
-      return make(std::to_underlying(id->variant), id->chip_id);
+  case ScanFamily::Bme68x: {
+    const auto id = Bme68x::identify(bosch, address);
+    if (id)
+      return found_answer(make(std::to_underlying(id->variant), id->chip_id));
+    if (id.error() == Bme68xError::UnknownVariant) {
+      auto answer = found_answer(make(0, Bme68x::kChipId));
+      answer.detail = std::to_underlying(BoschIdentifyError::UnknownVariant);
+      answer.member_unknown = true;
+      return answer;
+    }
     break;
+  }
   case ScanFamily::Bmp3xx:
     if (const auto id = Bmp3xx::identify(bosch, address); id) {
       auto part = make(std::to_underlying(id->variant), id->chip_id);
       part.revision = id->rev_id;
-      return part;
+      return found_answer(part);
     }
     break;
   case ScanFamily::Bmp5xx:
     if (const auto id = Bmp5xx::identify(bosch, address); id) {
       auto part = make(std::to_underlying(id->variant), id->chip_id);
       part.revision = id->rev_id;
-      return part;
+      return found_answer(part);
     }
     break;
   default:
@@ -1727,14 +1741,15 @@ bosch_family_part(const BoschIo &bosch, std::uint8_t address,
     // The id registers name two families. A declared family settles it
     // with its own identify(). The family came from the board, so the part
     // is marked declared and the step keeps Ambiguous in its detail.
+    // An unknown member found that way keeps UnknownVariant instead.
     if (error == BoschIdentifyError::Ambiguous) {
       if (step.declared) {
-        if (auto part =
+        if (auto answer =
                 bosch_family_part(bosch, step.address, *step.declared)) {
-          part->declared = true;
-          auto answer = found_answer(*part);
-          answer.detail = std::to_underlying(error);
-          return answer;
+          answer->part->declared = true;
+          if (!answer->member_unknown)
+            answer->detail = std::to_underlying(error);
+          return *answer;
         }
       }
       return failed(ScanOutcome::Ambiguous, error);
@@ -1744,11 +1759,11 @@ bosch_family_part(const BoschIo &bosch, std::uint8_t address,
     // which needs only its own id registers. A BME280 with a good 0xD0 is
     // found even when 0x00 does not read. The detail keeps ReadFailed.
     if (error == BoschIdentifyError::ReadFailed && step.declared) {
-      if (const auto part =
+      if (auto answer =
               bosch_family_part(bosch, step.address, *step.declared)) {
-        auto answer = found_answer(*part);
-        answer.detail = std::to_underlying(error);
-        return answer;
+        if (!answer->member_unknown)
+          answer->detail = std::to_underlying(error);
+        return *answer;
       }
     }
     // The chip id named the family, and the member or revision is not one
@@ -1764,6 +1779,7 @@ bosch_family_part(const BoschIo &bosch, std::uint8_t address,
       part.revision = bmp5xx ? result.bytes.reg_02 : std::nullopt;
       auto answer = found_answer(part);
       answer.detail = std::to_underlying(error);
+      answer.member_unknown = true;
       return answer;
     }
     // ReadFailed before any byte came back is an empty address, or a part
@@ -2116,7 +2132,11 @@ inline void answered_delay(void *context, std::uint32_t milliseconds) noexcept {
     answer.outcome = ScanOutcome::Conflict;
     return answer;
   }
-  if (step.declared_variant != 0) {
+  // A declaration names the member only where the identity leaves it out
+  // by design, as an SGP4x does, or names the family alone, as an SHT3x
+  // does. A member the part reported as unknown stays variant 0, with the
+  // helper's error in the detail. That is never guessed.
+  if (step.declared_variant != 0 && !answer.member_unknown) {
     if (part.variant == 0 || scan_variant_generic(part.family, part.variant)) {
       part.variant = step.declared_variant;
       part.declared = true;
