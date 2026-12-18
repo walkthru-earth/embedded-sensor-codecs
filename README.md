@@ -40,7 +40,11 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `sgp4x.h` | Sensirion SGP40, SGP41 | I2C driver for raw VOC ticks (SGP40) and raw VOC and NOx ticks (SGP41) with humidity and temperature compensation inputs, SGP41 conditioning, self test, heater off and the 48-bit serial number. The VOC and NOx Index are out of scope, see below |
 | `sfa30.h` | Sensirion SFA30 | Formaldehyde, humidity and temperature over I2C, and over UART with SHDLC frame encoders and a streaming parser with checksum and framing counters. Device marking as identity |
 | `ens160.h` | ScioSense ENS160 | I2C register driver at 0x52 or 0x53 for the UBA AQI, TVOC and eCO2 with the status and validity flags, compensation inputs and readback, raw resistances, operating mode and firmware version |
-| `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h`, `sps30.h`, `sen5x.h`, `sgp4x.h` and `sfa30.h` |
+| `scd4x.h` | Sensirion SCD40, SCD41, SCD43 | I2C driver with each command's execution time. `prepare_after_warm_boot()` brings a sensor left measuring or asleep back to idle, `identify()` reads the serial number and the member from get_sensor_variant, CO2, temperature and humidity decode, data ready, periodic, low power and single shot modes, ambient pressure, altitude, self calibration on or off, and forced recalibration |
+| `scd30.h` | Sensirion SCD30 | I2C driver. `identify()` reads the firmware version, float decode with a non-finite value left empty, data ready, continuous measurement with pressure compensation, interval, altitude, temperature offset, self calibration and forced recalibration. The SCD30 needs I2C clock stretching up to 150 ms and no repeated start, see below |
+| `senseair_s8.h` | Senseair S8 | Modbus RTU request encoders with the CRC-16, a streaming reply parser that checks the CRC and finds frames by content, `identify()` from input registers 26 to 31, meter status, CO2, background and zero calibration and the ABC period. Reads are limited to 6 registers at build time |
+| `mhz19.h` | Winsen MH-Z19B, MH-Z19C | 9-byte request encoders for each command the member's manual documents, refused at build time for the other member, and a streaming parser for the CO2 reply with its checksum. The protocol cannot name the member, so `identify()` returns `NotIdentifiable` |
+| `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h`, `sps30.h`, `sen5x.h`, `sgp4x.h`, `sfa30.h`, `scd4x.h` and `scd30.h` |
 | `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
@@ -304,6 +308,54 @@ Each `identify()` comment says what its transactions do to other parts that use 
 - The SFA30 marking command writes to an address past the register map of an ST LPS barometer at 0x5D, and ST says such a write may cause permanent damage. **Never run SFA30 `identify()` on a bus where any ST LPS barometer may sit at 0x5D.** These parts strap to 0x5C or 0x5D. Only the LPS22HB and LPS25HB were checked.
 - The ENS160 identify only reads. It reads the PART_ID LSB alone first and stops unless it is 0x60. An ADXL345 at 0x53 answers 0xE5, so its register 0x01, which ADXL345 Rev. G table 19 says must not be accessed, is never read.
 
+### A CO2 sensor
+
+The SCD4x and SCD30 take the same callbacks, with `Scd4xIo` and `Scd30Io`. Call `identify()` while the sensor is idle, before any measurement starts.
+
+An SCD4x keeps its mode while it stays powered. After an OTA, watchdog or panic reboot of your MCU it may still be measuring, and an SCD41 or SCD43 may be asleep after `power_down`. In both states the sensor refuses the identify commands, most likely with a NACK, which looks like an empty address. So at every boot call `prepare_after_warm_boot()` first. It sends `wake_up` and then `stop_periodic_measurement`, ignores their NACKs and waits 530 ms. It changes the mode only, never a setting. Pass `false` to skip `wake_up` on a sensor that never sleeps, an SCD40 for example.
+
+```cpp
+#include <embedded_sensor_codecs/scd4x.h>
+
+esc::Scd4x co2{{.context = my_bus, .write = sen_write, .read = sen_read, .delay_ms = sen_delay}};
+
+void start_co2() {
+  (void)co2.prepare_after_warm_boot();
+  const auto identity = co2.identify();
+  if (!identity) {
+    std::printf("scd4x %s\n", esc::scd4x_error_name(identity.error()));
+    return;
+  }
+  std::printf("%.*s\n", static_cast<int>(esc::scd4x_variant_name(identity->variant).size()),
+              esc::scd4x_variant_name(identity->variant).data());
+  (void)co2.start_periodic_measurement();
+}
+```
+
+The SCD30 stretches the I2C clock up to 30 ms on any byte, and up to 150 ms once a day. Your I2C driver must allow that, which on ESP-IDF means a transaction timeout above 150 ms. Run the bus at 100 kHz or less, Sensirion recommends 50 kHz. The SCD30 does not accept a repeated start, so `Scd30Io::read` must begin a new transaction after the stop of the write.
+
+The Senseair S8 and the MH-Z19 have no bus struct. You send the encoded frame on your UART and push each received byte into the parser.
+
+```cpp
+#include <embedded_sensor_codecs/senseair_s8.h>
+
+esc::SenseairS8Parser s8_replies;
+
+void request_co2() {
+  if (const auto frame = esc::SenseairS8::encode_read_values())
+    uart_write(frame->data(), frame->size());
+}
+
+void on_s8_byte(std::uint8_t byte) {
+  const auto reply = s8_replies.push(byte);
+  if (!reply) return;
+  if (const auto values = esc::SenseairS8::decode_values(*reply))
+    std::printf("%u ppm, status 0x%04x\n", *values->co2_ppm, values->meter_status);
+}
+```
+
+Every S8 encoder and the parser default to address 254, "any sensor", as in the Senseair examples. Senseair TDE2067 table 4 note 2 says that address is for production and test only and must not be used in an installed network. The default is this library's choice for one S8 alone on a dedicated UART. With more sensors on the line, set each sensor's address and pass it to every call.
+
 ### Module columns
 
 `resolve()` takes a module's `kColumns` and any table whose rows have a `name`, and gives each column's index at build time. A column missing from the table stops the build with `module_column_missing_from_board_fields` in the diagnostic.
@@ -343,11 +395,15 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Sgp4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `VariantUndeclared`, `Unsupported`, `OutOfRange`, `UnexpectedReply` |
 | `Sfa30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `WrongCommand`, `DeviceError`, `NoData`, `BadLength`, `WrongAddress` |
 | `Ens160Error` | `IoUnset`, `ReadFailed`, `WriteFailed`, `UnknownPartId`, `BadAddress`, `OutOfRange`, `NotReady` |
+| `Scd4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `OutOfRange`, `UnknownVariant`, `VariantUnavailable`, `FrcFailed` |
+| `Scd30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `OutOfRange` |
+| `SenseairS8Error` | `Exception`, `UnexpectedReply`, `OutOfRange` |
+| `Mhz19Error` | `NotIdentifiable`, `OutOfRange` |
 | `Ltr553Error` | `IoUnset`, `IdReadFailed`, `WrongId`, `WriteFailed` |
 | `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
-`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
 
 ## Migrating from the OpenSensor firmware headers
 
@@ -384,7 +440,7 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160`, `test_sen6x_family` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words, an SFA30 UART payload over 255 bytes, a SEN6x descriptor with a word count out of range, PM, RH and T out of order, a sentinel that disagrees with its type, a field past its reply, a repeated field, a raw field among measured values or the other way round, or capabilities and command groups that disagree with its fields, and a reply passed to the decode of another SEN6x variant or an unknown variant, and check the diagnostic names the reason.
+The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160`, `test_sen6x_family`, `test_scd4x`, `test_scd30`, `test_senseair_s8`, `test_mhz19` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words, an SFA30 UART payload over 255 bytes, a SEN6x descriptor with a word count out of range, PM, RH and T out of order, a sentinel that disagrees with its type, a field past its reply, a repeated field, a raw field among measured values or the other way round, or capabilities and command groups that disagree with its fields, and a reply passed to the decode of another SEN6x variant or an unknown variant, an S8 read of 0 or more than 6 registers and an MH-Z19C command its manual does not document, and check the diagnostic names the reason.
 
 ## License and attribution
 
@@ -394,4 +450,4 @@ All code in this repository is Walkthru.Earth code, licensed under the **Creativ
 >
 > *"Sensor codecs by [Walkthru.Earth](https://walkthru.earth) (`walkthru-earth/embedded-sensor-codecs`), licensed under CC-BY-4.0."*
 
-There is no third-party code. The drivers were written from the public datasheets, and no Sensirion, Plantower, Lite-On or Analog Devices driver code is copied. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) records the origin of every file and the datasheets cited.
+There is no third-party code. The drivers were written from the public datasheets, and no Sensirion, Plantower, Lite-On, Analog Devices, ScioSense, Senseair or Winsen driver code is copied. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) records the origin of every file and the datasheets cited.

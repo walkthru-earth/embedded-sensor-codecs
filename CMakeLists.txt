@@ -134,7 +134,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         foreach(esc_test IN ITEMS test_pms_frame test_pms_status test_sen6x
                 test_sen6x_family test_sps30 test_sen5x test_sensirion_0x69
                 test_ltr553 test_max17048 test_sgp4x test_sfa30 test_ens160
-                test_module test_headers)
+                test_scd4x test_scd30 test_senseair_s8 test_mhz19 test_module
+                test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -215,5 +216,15 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         # "static assertion failed" on one line.
         embedded_sensor_codecs_refused(overlapping_slots
             "static assertion failed.*two modules write one board column")
+        embedded_sensor_codecs_refused(s8_input_read_count
+            "static assertion failed.*senseair_s8_read_count")
+        embedded_sensor_codecs_refused(s8_holding_read_count
+            "static assertion failed.*senseair_s8_read_count")
+        embedded_sensor_codecs_refused(mhz19c_zero_command
+            "static assertion failed.*mhz19_zero_command")
+        embedded_sensor_codecs_refused(mhz19c_span_command
+            "static assertion failed.*mhz19_span_command")
+        embedded_sensor_codecs_refused(mhz19c_range_command
+            "static assertion failed.*mhz19_range_command")
     endif()
 endif()
