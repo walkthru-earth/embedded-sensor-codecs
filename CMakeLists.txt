@@ -252,6 +252,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "scan_table_probe_wrong[(']")
         embedded_sensor_codecs_refused(scan_row_without_helper
             "scan_table_probe_wrong[(']")
+        embedded_sensor_codecs_refused(scan_group_wrong
+            "scan_table_group_wrong[(']")
         # GCC and clang both print the static_assert message after
         # "static assertion failed" on one line.
         embedded_sensor_codecs_refused(overlapping_slots

@@ -71,8 +71,7 @@ constexpr codecs::ScanHazardSet kAllHazards{
     ScanHazard::Sht4xAt0x46,    ScanHazard::Bmp5xxAt0x46,
     ScanHazard::Imu,            ScanHazard::RegisterCodec,
     ScanHazard::Mcp4725Dac,     ScanHazard::GpioExpander,
-    ScanHazard::TouchController, ScanHazard::SerialMemory,
-    ScanHazard::Bh1750Light};
+    ScanHazard::UncheckedNeighbour};
 
 // The table itself.
 static_assert(codecs::kScanRowCount == 28);
@@ -111,7 +110,7 @@ static_assert(step_is(*kDefault, 3, 0x61, ScanProbe::Scd30));
 static_assert(kDefault->skip_count == 22);
 static_assert(accounts_for_every_row(*kDefault));
 static_assert(skipped_for(*kDefault, 0x23, ScanFamily::Ltr553,
-                          ScanHazard::GpioExpander));
+                          ScanHazard::UncheckedNeighbour));
 static_assert(skipped(*kDefault, 0x36, ScanFamily::Max17048,
                       ScanSkipReason::NotIdentifiable));
 static_assert(skipped(*kDefault, 0x38, ScanFamily::Aht2x,
@@ -123,7 +122,7 @@ static_assert(skipped_for(*kDefault, 0x46, ScanFamily::Sht4x,
 static_assert(skipped_for(*kDefault, 0x46, ScanFamily::Bmp5xx,
                           ScanHazard::Sht4xAt0x46));
 static_assert(skipped_for(*kDefault, 0x53, ScanFamily::Ens160,
-                          ScanHazard::SerialMemory));
+                          ScanHazard::UncheckedNeighbour));
 static_assert(skipped_for(*kDefault, 0x59, ScanFamily::Sgp4x,
                           ScanHazard::GpioExpander));
 static_assert(skipped_for(*kDefault, 0x5D, ScanFamily::Sfa30,
@@ -141,11 +140,13 @@ static_assert(skipped_for(*kDefault, 0x77, ScanFamily::Bme68x,
 // camera at 0x3C belong to the board, an SPS30 sits at 0x69 and a SEN63C
 // at 0x6B. The board has no IMU on this bus.
 constexpr std::array<std::uint8_t, 2> kExampleReserved{0x36, 0x3C};
+constexpr std::array<codecs::ScanPreference, 1> kExamplePreferences{
+    {{.address = 0x69, .first = ScanFamily::Sps30}}};
 constexpr ScanBoard kExampleBoard{.reserved = kExampleReserved,
                                   .absent = {ScanHazard::Imu},
                                   .excluded = {},
                                   .declared = {},
-                                  .preferences = {},
+                                  .preferences = kExamplePreferences,
                                   .warm_boot = {}};
 constexpr auto kExample = codecs::plan_scan(kExampleBoard);
 static_assert(kExample.has_value());
@@ -158,7 +159,7 @@ static_assert(step_is(*kExample, 4, 0x69, ScanProbe::Sensirion0x69));
 static_assert(step_is(*kExample, 5, 0x6B, ScanProbe::Sen6x));
 static_assert(kExample->steps[4].families ==
               codecs::ScanFamilySet{ScanFamily::Sen5x, ScanFamily::Sps30});
-static_assert(kExample->steps[4].first == ScanFamily::Sen5x);
+static_assert(kExample->steps[4].first == ScanFamily::Sps30);
 static_assert(skipped(*kExample, 0x36, ScanFamily::Max17048,
                       ScanSkipReason::Reserved));
 static_assert(accounts_for_every_row(*kExample));
@@ -185,18 +186,36 @@ static_assert(kOpen->steps[16].families ==
                                     ScanFamily::Bmp3xx});
 static_assert(step_is(*kOpen, 17, 0x77, ScanProbe::Bosch));
 
-// Excluding one family of a pair leaves the solo probe of the other.
-constexpr auto kSen5xOnly = codecs::plan_scan(
+// An excluded family may still be on the bus, so the other family at its
+// address is skipped too. Its probe would reach the excluded part.
+constexpr auto kExcluded = codecs::plan_scan(
     ScanBoard{.reserved = {},
               .absent = {ScanHazard::Imu, ScanHazard::RegisterCodec},
               .excluded = {ScanFamily::Sps30, ScanFamily::Hdc1080}});
+static_assert(kExcluded.has_value());
+static_assert(skipped(*kExcluded, 0x69, ScanFamily::Sps30,
+                      ScanSkipReason::NotAllowedByBoard));
+static_assert(skipped(*kExcluded, 0x69, ScanFamily::Sen5x,
+                      ScanSkipReason::NotAllowedByBoard));
+static_assert(skipped(*kExcluded, 0x40, ScanFamily::Hdc1080,
+                      ScanSkipReason::NotAllowedByBoard));
+static_assert(skipped(*kExcluded, 0x40, ScanFamily::Sht2x,
+                      ScanSkipReason::NotAllowedByBoard));
+static_assert(step_is(*kExcluded, 0, 0x41, ScanProbe::Sht2x));
+static_assert(accounts_for_every_row(*kExcluded));
+// A declaration settles the address, so the declared family runs there
+// alone with its solo helper.
+constexpr std::array<ScanDeclared, 1> kSen5xDeclared{
+    {{.address = 0x69, .family = ScanFamily::Sen5x, .variant = 0}}};
+constexpr auto kSen5xOnly = codecs::plan_scan(
+    ScanBoard{.reserved = {},
+              .absent = {},
+              .excluded = {ScanFamily::Sps30},
+              .declared = kSen5xDeclared});
 static_assert(kSen5xOnly.has_value());
 static_assert(skipped(*kSen5xOnly, 0x69, ScanFamily::Sps30,
-                      ScanSkipReason::NotAllowedByBoard));
-static_assert(skipped(*kSen5xOnly, 0x40, ScanFamily::Hdc1080,
-                      ScanSkipReason::NotAllowedByBoard));
-static_assert(step_is(*kSen5xOnly, 0, 0x40, ScanProbe::Sht2x));
-static_assert(step_is(*kSen5xOnly, 6, 0x69, ScanProbe::Sen5x));
+                      ScanSkipReason::Declared));
+static_assert(step_is(*kSen5xOnly, 4, 0x69, ScanProbe::Sen5x));
 static_assert(accounts_for_every_row(*kSen5xOnly));
 
 // A declared part settles its address, even where a hazard was not ruled
@@ -272,8 +291,6 @@ constexpr bool enables(ScanHazard hazard, std::uint8_t address,
       return true;
   return false;
 }
-static_assert(enables(ScanHazard::I2cSwitch, 0x76, ScanFamily::Bme280));
-static_assert(enables(ScanHazard::I2cSwitch, 0x77, ScanFamily::Bmp3xx));
 static_assert(enables(ScanHazard::Sht4xAt0x46, 0x46, ScanFamily::Bmp5xx));
 static_assert(enables(ScanHazard::Bmp5xxAt0x46, 0x46, ScanFamily::Sht4x));
 static_assert(enables(ScanHazard::Imu, 0x69, ScanFamily::Sps30));
@@ -282,28 +299,24 @@ static_assert(enables(ScanHazard::RegisterCodec, 0x40, ScanFamily::Hdc1080));
 static_assert(enables(ScanHazard::RegisterCodec, 0x41, ScanFamily::Sht2x));
 static_assert(enables(ScanHazard::Mcp4725Dac, 0x62, ScanFamily::Scd4x));
 static_assert(enables(ScanHazard::GpioExpander, 0x59, ScanFamily::Sgp4x));
-static_assert(enables(ScanHazard::SerialMemory, 0x52, ScanFamily::Ens160));
-// The LTR553 needs both of its hazards ruled out.
-static_assert(!enables(ScanHazard::GpioExpander, 0x23, ScanFamily::Ltr553));
-static_assert(!enables(ScanHazard::Bh1750Light, 0x23, ScanFamily::Ltr553));
-constexpr auto kLightOpen = codecs::plan_scan(ScanBoard{
-    .reserved = {},
-    .absent = {ScanHazard::GpioExpander, ScanHazard::Bh1750Light}});
-static_assert(kLightOpen.has_value());
-static_assert(step_is(*kLightOpen, 0, 0x23, ScanProbe::Ltr553));
-constexpr auto kExpanderOnly = codecs::plan_scan(
-    ScanBoard{.reserved = {}, .absent = {ScanHazard::GpioExpander}});
-static_assert(kExpanderOnly.has_value());
-static_assert(skipped_for(*kExpanderOnly, 0x23, ScanFamily::Ltr553,
-                          ScanHazard::Bh1750Light));
-// The SFA30 needs both of its hazards ruled out.
+static_assert(enables(ScanHazard::UncheckedNeighbour, 0x52, ScanFamily::Ens160));
+static_assert(enables(ScanHazard::UncheckedNeighbour, 0x23, ScanFamily::Ltr553));
+// The SFA30 needs both of its hazards ruled out, and so do the Bosch
+// families at 0x76 and 0x77.
 static_assert(!enables(ScanHazard::StLpsBarometer, 0x5D, ScanFamily::Sfa30));
-static_assert(!enables(ScanHazard::TouchController, 0x5D, ScanFamily::Sfa30));
+static_assert(
+    !enables(ScanHazard::UncheckedNeighbour, 0x5D, ScanFamily::Sfa30));
+static_assert(!enables(ScanHazard::I2cSwitch, 0x76, ScanFamily::Bme280));
 constexpr auto kLpsOnly = codecs::plan_scan(
     ScanBoard{.reserved = {}, .absent = {ScanHazard::StLpsBarometer}});
 static_assert(kLpsOnly.has_value());
 static_assert(skipped_for(*kLpsOnly, 0x5D, ScanFamily::Sfa30,
-                          ScanHazard::TouchController));
+                          ScanHazard::UncheckedNeighbour));
+constexpr auto kSwitchOnly = codecs::plan_scan(
+    ScanBoard{.reserved = {}, .absent = {ScanHazard::I2cSwitch}});
+static_assert(kSwitchOnly.has_value());
+static_assert(skipped_for(*kSwitchOnly, 0x77, ScanFamily::Bmp3xx,
+                          ScanHazard::UncheckedNeighbour));
 
 // Every refusal of a board.
 template <std::size_t N>
@@ -787,8 +800,8 @@ void each_hazard_is_real() {
     SwitchModel tca;
     Bus bus;
     bus.place(0x76, tca);
-    const auto plan =
-        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::I2cSwitch}});
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .absent = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour}});
     CHECK(plan.has_value());
     const auto report = run(*plan, bus);
     CHECK(tca.violated);
@@ -804,7 +817,8 @@ void each_hazard_is_real() {
     Bus bus;
     bus.place(0x5D, lps);
     const auto plan = codecs::plan_scan(ScanBoard{
-        .absent = {ScanHazard::StLpsBarometer, ScanHazard::TouchController}});
+        .absent = {ScanHazard::StLpsBarometer,
+                   ScanHazard::UncheckedNeighbour}});
     CHECK(plan.has_value());
     static_cast<void>(run(*plan, bus));
     CHECK(lps.violated); // 0xD0 0x60 writes register 0x50, past 0x33
@@ -851,12 +865,13 @@ void each_hazard_is_real() {
   }
   {
     // A BH1750 or PCF8574 at 0x23 takes the LTR553 pointer byte 0x86 as an
-    // opcode or as output levels. The probe stops after it reads no 0x92.
+    // opcode or as output levels. The probe stops after it reads no 0x9 in
+    // the part number.
     OpcodeModel bh1750;
     Bus bus;
     bus.place(0x23, bh1750);
-    const auto plan = codecs::plan_scan(ScanBoard{
-        .absent = {ScanHazard::GpioExpander, ScanHazard::Bh1750Light}});
+    const auto plan = codecs::plan_scan(
+        ScanBoard{.absent = {ScanHazard::UncheckedNeighbour}});
     CHECK(plan.has_value());
     const auto report = run(*plan, bus);
     CHECK(bh1750.violated);
@@ -886,7 +901,7 @@ void adxl345_is_safe_for_ens160() {
   Bus bus;
   bus.place(0x53, adxl345);
   const auto plan =
-      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::SerialMemory}});
+      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::UncheckedNeighbour}});
   CHECK(plan.has_value());
   const auto report = run(*plan, bus);
   CHECK(!adxl345.violated);
@@ -933,10 +948,11 @@ void worked_example() {
         (codecs::ScanVersion{.major = 1, .minor = 2}));
   CHECK(!report.sen6x_stopped_ms);
 
-  // The SEN5x was asked first at 0x69 and NACKed 0xD014, then the SPS30
-  // answered 0xD002.
-  CHECK(sps->commands.size() >= 2 && sps->commands[0] == 0xD014 &&
-        sps->commands[1] == 0xD002);
+  // The board prefers the SPS30 at 0x69, so it gets 0xD002 first and never
+  // the SEN5x command 0xD014, which its datasheet does not list.
+  CHECK(!sps->commands.empty() && sps->commands[0] == 0xD002);
+  CHECK(std::find(sps->commands.begin(), sps->commands.end(), 0xD014) ==
+        sps->commands.end());
   // Empty addresses NACK the presence probe and get no other traffic.
   CHECK(result_at(report, 0x44, ScanProbe::ShtPair)->outcome ==
         ScanOutcome::NoAnswer);
@@ -1061,8 +1077,8 @@ void ambiguous_bosch() {
   auto bme680 = registers({{0xD0, 0x61}, {0x00, 0x60}, {0xF0, 0x00}});
   Bus bus;
   bus.place(0x77, *bme680);
-  const auto open =
-      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::I2cSwitch}});
+  const auto open = codecs::plan_scan(ScanBoard{
+      .absent = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour}});
   CHECK(open.has_value());
   const auto report = run(*open, bus);
   const auto step = result_at(report, 0x77, ScanProbe::Bosch);
@@ -1085,9 +1101,50 @@ void ambiguous_bosch() {
   const auto part = settled.found_at(0x77);
   CHECK(part && part->family == ScanFamily::Bme68x);
   CHECK(part->variant == std::to_underlying(codecs::Bme68xVariant::Bme680));
-  CHECK(result_at(settled, 0x77, ScanProbe::Bosch)->outcome ==
-        ScanOutcome::Found);
+  // The family came from the board, and the step keeps the ambiguity.
+  CHECK(part->declared);
+  const auto settled_step = result_at(settled, 0x77, ScanProbe::Bosch);
+  CHECK(settled_step->outcome == ScanOutcome::Found);
+  CHECK(settled_step->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::Ambiguous));
   CHECK(!bme680->violated);
+}
+
+// The chip id names the family and the member or revision is unknown. The
+// family is reported with variant 0, never a guessed member, and the error
+// stays in the detail.
+void bosch_unknown_member() {
+  auto bme68x = registers({{0xD0, 0x61}, {0xF0, 0x05}});
+  auto bmp5xx = registers({{0x01, 0x50}, {0x02, 0x33}});
+  auto ltr553 = registers({{0x86, 0x93}, {0x87, 0x05}});
+  Bus bus;
+  bus.place(0x76, *bme68x);
+  bus.place(0x47, *bmp5xx);
+  bus.place(0x23, *ltr553);
+  const auto report = run(*kOpen, bus);
+
+  const auto gas = report.found_at(0x76);
+  CHECK(gas && gas->family == ScanFamily::Bme68x && gas->variant == 0);
+  CHECK(gas->id == 0x61);
+  CHECK(result_at(report, 0x76, ScanProbe::Bosch)->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::UnknownVariant));
+
+  const auto baro = report.found_at(0x47);
+  CHECK(baro && baro->family == ScanFamily::Bmp5xx && baro->variant == 0);
+  CHECK(baro->id == 0x50 && baro->revision == 0x33);
+  CHECK(result_at(report, 0x47, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::Found);
+  CHECK(result_at(report, 0x47, ScanProbe::Bosch)->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::UnknownRevision));
+
+  const auto light = report.found_at(0x23);
+  CHECK(light && light->family == ScanFamily::Ltr553);
+  CHECK(light->id == 0x93 && light->revision == 0x03);
+  CHECK(result_at(report, 0x23, ScanProbe::Ltr553)->detail ==
+        std::to_underlying(codecs::Ltr553Error::UnknownRevision));
+  for (const Model *model : std::initializer_list<const Model *>{
+           bme68x.get(), bmp5xx.get(), ltr553.get()})
+    CHECK(!model->violated);
 }
 
 // Declared parts. A declaration fills the member a part cannot report, and
@@ -1169,8 +1226,8 @@ void declared_parts() {
     CHECK(step.outcome == ScanOutcome::NoAnswer);
 }
 
-// The device names another family than the board declared.
-void declared_family_conflict() {
+// The device names another member of the declared family. The device wins.
+void declared_variant_conflict() {
   auto sen63c = sen6x("0x00085700", "X");
   Bus bus;
   bus.place(0x6B, *sen63c);
@@ -1185,6 +1242,27 @@ void declared_family_conflict() {
   CHECK(report.found_at(0x6B)->variant ==
         std::to_underlying(codecs::Sen6xVariant::Sen63c));
   CHECK(!report.found_at(0x6B)->declared);
+}
+
+// The device names another family than the board declared. A BMP390 at
+// 0x76 reads 0x60 at 0x00 and 0x00 at 0xD0, and the board said BME280.
+void declared_family_conflict() {
+  auto bmp390 = registers({{0x00, 0x60}, {0xD0, 0x00}});
+  Bus bus;
+  bus.place(0x76, *bmp390);
+  constexpr std::array<ScanDeclared, 1> kBme280{
+      {{.address = 0x76, .family = ScanFamily::Bme280, .variant = 0}}};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kBme280});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  CHECK(result_at(report, 0x76, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::Conflict);
+  const auto part = report.found_at(0x76);
+  CHECK(part && part->family == ScanFamily::Bmp3xx);
+  CHECK(part->variant == std::to_underlying(codecs::Bmp3xxVariant::Bmp390));
+  CHECK(!part->declared);
+  CHECK(!bmp390->violated);
 }
 
 // Sensors left measuring by an earlier boot. The prepares are opt-in.
@@ -1283,7 +1361,8 @@ void names() {
         "mode-write");
   CHECK(codecs::scan_probe_name(ScanProbe::Sensirion0x69) == "sensirion-0x69");
   CHECK(codecs::scan_probe_name(ScanProbe::Ltr553) == "ltr553");
-  CHECK(codecs::scan_hazard_name(ScanHazard::Bh1750Light) == "bh1750-light");
+  CHECK(codecs::scan_hazard_name(ScanHazard::UncheckedNeighbour) ==
+        "unchecked-neighbour");
   for (std::uint8_t value = 1; value <= codecs::kScanHazardCount; ++value)
     CHECK(codecs::scan_hazard_name(static_cast<ScanHazard>(value)) !=
           "unknown");
@@ -1303,7 +1382,9 @@ int main() {
   found_part_resolves_later_steps();
   ambiguous_bosch();
   declared_parts();
+  declared_variant_conflict();
   declared_family_conflict();
+  bosch_unknown_member();
   warm_boot();
   scd4x_variant_unavailable();
   asleep_sps30();

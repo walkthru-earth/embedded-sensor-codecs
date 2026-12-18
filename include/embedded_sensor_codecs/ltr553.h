@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 
 namespace embedded_sensor_codecs {
@@ -47,8 +48,14 @@ struct Ltr553Io {
 enum class [[nodiscard]] Ltr553Error : std::uint8_t {
   IoUnset = 1,      // a callback is missing, no bus traffic at all
   IdReadFailed = 2, // the part or manufacturer id read failed
-  WrongId = 3,      // the ids are not 0x92 and 0x05
-  WriteFailed = 4,  // a setup write failed, standby was sent after it
+  // begin() wants PART_ID 0x92 and MANUFAC_ID 0x05. identify() wants part
+  // number 0x9 in PART_ID bits 7:4 and MANUFAC_ID 0x05.
+  WrongId = 3,
+  WriteFailed = 4, // a setup write failed, standby was sent after it
+  // identify() only. Part number and maker match, and the revision in
+  // PART_ID bits 3:0 is not 0x2, the only one the datasheet lists. The
+  // bytes read stay in Ltr553IdentifyResult::bytes.
+  UnknownRevision = 5,
 };
 
 [[nodiscard]] constexpr const char *ltr553_error_name(Ltr553Error error) noexcept {
@@ -61,16 +68,31 @@ enum class [[nodiscard]] Ltr553Error : std::uint8_t {
     return "wrong-id";
   case Ltr553Error::WriteFailed:
     return "write-failed";
+  case Ltr553Error::UnknownRevision:
+    return "unknown-revision";
   }
   return "unknown";
 }
 
 // What identify() found. The LTR-553 has no serial number. PART_ID holds
-// the part number in bits 7:4 and the revision in bits 3:0 (datasheet
-// p. 20).
+// the part number in bits 7:4 and the revision in bits 3:0, 0x9 and 0x2
+// at reset (datasheet p. 20).
 struct Ltr553Identity {
-  std::uint8_t part_id = 0;
-  std::uint8_t manufacturer_id = 0;
+  std::uint8_t part_number = 0;     // PART_ID bits 7:4
+  std::uint8_t revision = 0;        // PART_ID bits 3:0
+  std::uint8_t manufacturer_id = 0; // MANUFAC_ID
+};
+
+// The id bytes identify() read, also when it failed. Empty when not read.
+struct Ltr553IdBytes {
+  std::optional<std::uint8_t> part_id;         // 0x86
+  std::optional<std::uint8_t> manufacturer_id; // 0x87
+};
+
+struct Ltr553IdentifyResult {
+  std::expected<Ltr553Identity, Ltr553Error> identity =
+      std::unexpected(Ltr553Error::IoUnset);
+  Ltr553IdBytes bytes{};
 };
 
 class Ltr553 {
@@ -120,28 +142,51 @@ public:
 
   [[nodiscard]] constexpr bool available() const noexcept { return available_; }
 
-  // Reads PART_ID at 0x86 and wants 0x92, then MANUFAC_ID at 0x87 and wants
-  // 0x05 (datasheet p. 13 and p. 20). Both are read-only registers. It
-  // needs only `read`, writes no register and leaves the mode as it was,
-  // so it may run before begin() or on a part that is already measuring.
-  // It does not wait kPowerUpMs, the caller does after a power on. It stops
-  // after the first byte that does not match, so a different part at 0x23
-  // sees one register pointer write of 0x86 and one read.
-  [[nodiscard]] std::expected<Ltr553Identity, Ltr553Error>
-  identify() const noexcept {
+  // Reads PART_ID at 0x86 and wants part number 0x9 in bits 7:4, then
+  // MANUFAC_ID at 0x87 and wants 0x05 (datasheet p. 13 and p. 20). Both
+  // registers are read only. A revision other than 0x2 in bits 3:0 gives
+  // UnknownRevision, and the byte stays in `bytes`. It needs only `read`,
+  // writes no register and leaves the mode as it was, so it may run before
+  // begin() or on a part that is already measuring. It does not wait
+  // kPowerUpMs, the caller does after a power on. It stops after the first
+  // byte that does not match, so another part at 0x23 sees one register
+  // pointer write of 0x86 and one read. A BH1750 light sensor and PCF8574
+  // or MCP23017 GPIO expanders can sit at 0x23. Their datasheets were not
+  // checked against that pointer byte.
+  [[nodiscard]] Ltr553IdentifyResult identify() const noexcept {
+    Ltr553IdentifyResult result;
     if (io_.read == nullptr)
-      return std::unexpected(Ltr553Error::IoUnset);
+      return result;
     std::array<std::uint8_t, 1> part{};
-    if (!read_register(kRegPartId, part))
-      return std::unexpected(Ltr553Error::IdReadFailed);
-    if (part[0] != kPartId)
-      return std::unexpected(Ltr553Error::WrongId);
+    if (!read_register(kRegPartId, part)) {
+      result.identity = std::unexpected(Ltr553Error::IdReadFailed);
+      return result;
+    }
+    result.bytes.part_id = part[0];
+    if ((part[0] >> 4) != (kPartId >> 4)) {
+      result.identity = std::unexpected(Ltr553Error::WrongId);
+      return result;
+    }
     std::array<std::uint8_t, 1> maker{};
-    if (!read_register(kRegManufacturerId, maker))
-      return std::unexpected(Ltr553Error::IdReadFailed);
-    if (maker[0] != kManufacturerId)
-      return std::unexpected(Ltr553Error::WrongId);
-    return Ltr553Identity{.part_id = part[0], .manufacturer_id = maker[0]};
+    if (!read_register(kRegManufacturerId, maker)) {
+      result.identity = std::unexpected(Ltr553Error::IdReadFailed);
+      return result;
+    }
+    result.bytes.manufacturer_id = maker[0];
+    if (maker[0] != kManufacturerId) {
+      result.identity = std::unexpected(Ltr553Error::WrongId);
+      return result;
+    }
+    const auto revision = static_cast<std::uint8_t>(part[0] & 0x0Fu);
+    if (revision != (kPartId & 0x0Fu)) {
+      result.identity = std::unexpected(Ltr553Error::UnknownRevision);
+      return result;
+    }
+    result.identity =
+        Ltr553Identity{.part_number = static_cast<std::uint8_t>(part[0] >> 4),
+                       .revision = revision,
+                       .manufacturer_id = maker[0]};
+    return result;
   }
 
   // A snapshot, not an average over the caller's sample interval. It never

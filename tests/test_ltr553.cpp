@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <span>
+#include <string_view>
 #include <cstdint>
 #include <limits>
 #include <utility>
@@ -172,38 +173,58 @@ void test_identify() {
     FakeIo io;
     codecs::Ltr553Io callbacks{.context = &io, .read = FakeIo::read};
     const codecs::Ltr553 sensor{callbacks};
-    const auto identity = sensor.identify();
-    CHECK(identity.has_value());
-    CHECK(identity->part_id == 0x92 && identity->manufacturer_id == 0x05);
+    const auto result = sensor.identify();
+    CHECK(result.identity.has_value());
+    CHECK(result.identity->part_number == 0x9);
+    CHECK(result.identity->revision == 0x2);
+    CHECK(result.identity->manufacturer_id == 0x05);
+    CHECK(result.bytes.part_id == 0x92 && result.bytes.manufacturer_id == 0x05);
     CHECK((io.reads == std::vector<std::uint8_t>{0x86, 0x87}));
     CHECK(io.writes.empty());
     CHECK(io.clock == 0);
     CHECK(!sensor.available());
   }
   {
-    // A wrong part number stops before 0x87.
+    // Another revision keeps its byte and is not a wrong part.
     FakeIo io;
     io.registers[0x86] = 0x93;
     const codecs::Ltr553 sensor{io.callbacks()};
-    CHECK(sensor.identify().error() == Ltr553Error::WrongId);
+    const auto result = sensor.identify();
+    CHECK(result.identity.error() == Ltr553Error::UnknownRevision);
+    CHECK(result.bytes.part_id == 0x93 && result.bytes.manufacturer_id == 0x05);
+    CHECK(std::string_view(codecs::ltr553_error_name(
+              Ltr553Error::UnknownRevision)) == "unknown-revision");
+  }
+  {
+    // A wrong part number stops before 0x87.
+    FakeIo io;
+    io.registers[0x86] = 0x82;
+    const codecs::Ltr553 sensor{io.callbacks()};
+    const auto result = sensor.identify();
+    CHECK(result.identity.error() == Ltr553Error::WrongId);
+    CHECK(result.bytes.part_id == 0x82 && !result.bytes.manufacturer_id);
     CHECK((io.reads == std::vector<std::uint8_t>{0x86}));
   }
   {
     FakeIo io;
     io.registers[0x87] = 0x06;
     const codecs::Ltr553 sensor{io.callbacks()};
-    CHECK(sensor.identify().error() == Ltr553Error::WrongId);
+    const auto result = sensor.identify();
+    CHECK(result.identity.error() == Ltr553Error::WrongId);
+    CHECK(result.bytes.manufacturer_id == 0x06);
     CHECK((io.reads == std::vector<std::uint8_t>{0x86, 0x87}));
   }
   for (const int reg : {0x86, 0x87}) {
     FakeIo io;
     io.fail_read = reg;
     const codecs::Ltr553 sensor{io.callbacks()};
-    CHECK(sensor.identify().error() == Ltr553Error::IdReadFailed);
+    const auto result = sensor.identify();
+    CHECK(result.identity.error() == Ltr553Error::IdReadFailed);
+    CHECK(result.bytes.part_id.has_value() == (reg == 0x87));
   }
   {
     const codecs::Ltr553 sensor{codecs::Ltr553Io{}};
-    CHECK(sensor.identify().error() == Ltr553Error::IoUnset);
+    CHECK(sensor.identify().identity.error() == Ltr553Error::IoUnset);
   }
   {
     // identify() leaves a running part as it was.
@@ -211,7 +232,7 @@ void test_identify() {
     codecs::Ltr553 sensor{io.callbacks()};
     CHECK(sensor.begin().has_value());
     const auto writes = io.writes.size();
-    CHECK(sensor.identify().has_value());
+    CHECK(sensor.identify().identity.has_value());
     CHECK(io.writes.size() == writes);
     CHECK(sensor.available());
   }

@@ -462,24 +462,23 @@ The planner knows every (address, family) pair in `kScanTable`, which the build 
 | `Imu` | 0x69, 0x6B | SEN5x, SPS30, SEN6x | A BMI270 at 0x69 or a QMI8658A at 0x6B takes each Sensirion command as a write to register 0xD0 |
 | `RegisterCodec` | 0x40, 0x41 | SHT2x, HDC1080 | A part with a writable register 0xFC, such as an ES7210, takes 0xFC 0xC9 as a register write |
 | `Mcp4725Dac` | 0x62 | SCD4x | The SCD4x writes are MCP4725 Fast Mode writes that power its output down until a power cycle |
-| `GpioExpander` | 0x23, 0x59 | LTR553, SGP4x | An AW9523B takes the serial command as a write to its reserved register 0x36. A PCF8574 or MCP23017 at 0x23 was not checked against the LTR553 pointer byte 0x86 |
-| `TouchController` | 0x5D | SFA30 | MPR121 and GT911 parts were not checked |
-| `SerialMemory` | 0x52, 0x53 | ENS160 | An EEPROM, FRAM, LTR390, Nunchuck or seesaw board was not checked |
-| `Bh1750Light` | 0x23 | LTR553 | A BH1750 with ADDR low takes one byte opcodes, and the pointer bytes 0x86 and 0x87 were not checked against them |
+| `GpioExpander` | 0x59 | SGP4x | An AW9523B takes the serial command as a write to its reserved register 0x36 |
+| `UncheckedNeighbour` | 0x23, 0x52, 0x53, 0x5D, 0x76, 0x77 | LTR553, ENS160, SFA30, BME280, BME68x, BMP3xx | A part a family header names there but did not check against the probe. A BH1750, PCF8574 or MCP23017 at 0x23, an EEPROM, FRAM, LTR390, Nunchuck or seesaw board at 0x52 and 0x53, an MPR121 or GT911 at 0x5D, a TE MS5611 at 0x76 and 0x77 |
 
 The default rules follow.
 
 - A hazard is assumed present until the board lists it in `absent`, so every risky probe is opt in. With an empty `ScanBoard` only 0x44, 0x45, 0x47 and 0x61 are probed.
 - `absent` means no such part at any address the planner may probe. A part at a reserved address does not count, so a board with a TCA9548A at 0x70 reserves 0x70 and may still rule out `I2cSwitch`.
 - A reserved address is never touched.
-- The LTR553 is found by `Ltr553::identify()`, which reads PART_ID and then MANUFAC_ID and writes no register. It runs once the board rules out `GpioExpander` and `Bh1750Light`.
+- An excluded family is never probed for. It may still be on the bus, so the other families at its addresses are skipped too, because their probes would reach it. Declare the part instead when the board knows which one it is.
+- The LTR553 is found by `Ltr553::identify()`, which reads PART_ID and then MANUFAC_ID and writes no register. It runs once the board rules out `UncheckedNeighbour`.
 - No read can name a MAX17048 or an AHT10, AHT20 or AHT21. The MAX17048 VERSION register holds the production version of the IC, not a part id, and its datasheet has no other id. An AHT gives one status byte. The planner skips these as `NotIdentifiable`, and the board firmware developer declares them. An AHT needs its variant. A declared MAX17048 is confirmed by one VERSION read and a declared AHT by one status read.
 - A declared part settles its address. Only its own family runs there, and the other families there are skipped as `Declared`. Two parts cannot share one address, so the hazards there no longer apply.
-- Read-only probes go before command writes at one address, so at 0x46 the BMP5xx register reads go before the SHT4x command. A step that finds its part ends the probing at that address.
+- Register reads go before command writes at one address. A step that finds its part ends the probing at that address. At 0x46 both families run only when the board rules out `Sht4xAt0x46` and `Bmp5xxAt0x46`, which says neither part is there. A board with a part at 0x46 declares it, and then only that family's probe runs.
 - The SCD4x and SEN6x warm-boot prepares write to the sensor and run only when `warm_boot` turns them on. A sleeping SPS30 reads as an empty address. Wake it first.
 - An ADXL345 at 0x53 is no hazard. Its id at 0x00 reads 0xE5, so the ENS160 probe stops before the register 0x01 the ADXL345 forbids.
 
-A worked example. The board has a MAX17048 fuel gauge at 0x36 and an OV5640 camera at 0x3C, and no IMU on this bus. An SPS30 sits at 0x69 and a SEN63C at 0x6B.
+A worked example. The board has a MAX17048 fuel gauge at 0x36 and an OV5640 camera at 0x3C, and no IMU on this bus. An SPS30 sits at 0x69 and a SEN63C at 0x6B. The board knows its 0x69 sensor is an SPS30, so it asks that family first and the SPS30 never gets the SEN5x command.
 
 ```cpp
 #include <embedded_sensor_codecs/i2c_scan.h>
@@ -487,7 +486,9 @@ A worked example. The board has a MAX17048 fuel gauge at 0x36 and an OV5640 came
 namespace esc = embedded_sensor_codecs;
 
 constexpr std::array<std::uint8_t, 2> kReserved{0x36, 0x3C};
-constexpr esc::ScanBoard kBoard{.reserved = kReserved, .absent = {esc::ScanHazard::Imu}};
+constexpr std::array<esc::ScanPreference, 1> kFirst{{{.address = 0x69, .first = esc::ScanFamily::Sps30}}};
+constexpr esc::ScanBoard kBoard{.reserved = kReserved, .absent = {esc::ScanHazard::Imu},
+                                .excluded = {}, .declared = {}, .preferences = kFirst};
 constexpr auto kPlan = esc::plan_scan(kBoard);
 static_assert(kPlan && kPlan->step_count == 6);
 
@@ -514,12 +515,12 @@ void scan_at_boot() {
 | 0x44, 0x45 | `identify_0x44()`, `identify_0x45()` | `NoAnswer` |
 | 0x47 | `identify_bosch()` | `NoAnswer` |
 | 0x61 | `Scd30::identify()` | `NoAnswer` |
-| 0x69 | `identify_sensirion_0x69()`, SEN5x first | SPS30 found with serial and firmware |
+| 0x69 | `identify_sensirion_0x69()`, SPS30 first | SPS30 found with serial and firmware |
 | 0x6B | `Sen6x::identify()` | SEN63C found with serial and firmware |
 
 `I2cScanIo` has one optional callback, `probe`, which sends the address with the write bit and nothing else. An address that NACKs it gets no other traffic. That is the SMBus Quick Command (SMBus 3.3, 6.5.1), and some SMBus devices take it as a command to switch something on or off. Leave `probe` empty when the bus may hold one.
 
-`ScanOutcome` says what each step learned. `Found`, `Confirmed` and `Conflict` add a part to the report. `Confirmed` is a declared MAX17048 or AHT that answered its confirm read, and its member is the board's. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
+`ScanOutcome` says what each step learned. `Found`, `Confirmed` and `Conflict` add a part to the report. `Confirmed` is a declared MAX17048 or AHT that answered its confirm read, and its member is the board's. A `Found` step may still carry its helper's error in `detail` when the id named the family but not the member or revision, a BME68x `variant_id`, a BMP5xx `REV_ID` other than 0x32 or an LTR553 revision other than 0x2. The family is reported with variant 0. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
 
 What the planner does not know.
 

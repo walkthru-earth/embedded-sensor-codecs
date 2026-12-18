@@ -21,6 +21,8 @@
 //    device of that class at a reserved address does not count, so a board
 //    with a TCA9548A at 0x70 reserves 0x70 and may declare I2cSwitch absent.
 //  - A reserved address is never touched.
+//  - An excluded family is never probed for, and since it may still be on
+//    the bus, neither is any other family at its addresses.
 //  - A family whose reads cannot name it, MAX17048 (VERSION is not a part
 //    id) and AHT10, AHT20, AHT21 (one status byte), is never probed for.
 //    The board declares it, the AHT with its variant.
@@ -181,26 +183,24 @@ enum class ScanHazard : std::uint8_t {
   // checked and does not harm it (scd30.h).
   Mcp4725Dac = 7,
   // An Awinic AW9523B GPIO expander strapped to 0x59. The SGP4x serial
-  // command writes its reserved register 0x36 (sgp4x.h). Also a PCF8574 or
-  // MCP23017 class expander at 0x20 to 0x27. The LTR553 id read writes the
-  // pointer byte 0x86 at 0x23, and ltr553.h did not check their datasheets.
+  // command writes its reserved register 0x36 (sgp4x.h).
   GpioExpander = 8,
-  // An MPR121 or GT911 touch controller at 0x5D. sfa30.h did not check
-  // their datasheets, so the SFA30 probe stays off while one may be there.
-  TouchController = 9,
-  // A serial EEPROM or FRAM at 0x50 to 0x57, or another part ens160.h did
-  // not check at 0x52 and 0x53 (LTR390, Wii Nunchuck, seesaw). The ENS160
-  // probe writes one register pointer byte and reads one byte. That writes
-  // no memory cell, but ens160.h did not check it against their datasheets.
-  SerialMemory = 10,
-  // A ROHM BH1750 light sensor with ADDR low at 0x23. It takes one byte
-  // opcodes. ltr553.h did not check that the pointer bytes 0x86 and 0x87
-  // are no opcode of it, so the LTR553 probe stays off while one may be
-  // there.
-  Bh1750Light = 11,
+  // A part that a family header names at a probed address but did not
+  // check against that probe. Nothing says the probe harms it, and nothing
+  // says it does not.
+  //  - An MPR121 or GT911 touch controller at 0x5D (sfa30.h).
+  //  - A serial EEPROM or FRAM, an LTR390, a Wii Nunchuck or a seesaw
+  //    board at 0x52 or 0x53 (ens160.h). The ENS160 probe writes one
+  //    pointer byte and no memory cell.
+  //  - A ROHM BH1750 light sensor, or a PCF8574 or MCP23017 GPIO expander,
+  //    at 0x23 (ltr553.h). The LTR553 probe writes the pointer byte 0x86.
+  //  - A TE MS5611 at 0x76 or 0x77 (bosch_identify.h).
+  // A part nobody named is not here at all. A board with one reserves its
+  // address, see the top of this file.
+  UncheckedNeighbour = 9,
 };
 
-inline constexpr std::uint8_t kScanHazardCount = 11;
+inline constexpr std::uint8_t kScanHazardCount = 9;
 
 [[nodiscard]] constexpr std::string_view
 scan_hazard_name(ScanHazard hazard) noexcept {
@@ -221,12 +221,8 @@ scan_hazard_name(ScanHazard hazard) noexcept {
     return "mcp4725-dac";
   case ScanHazard::GpioExpander:
     return "gpio-expander";
-  case ScanHazard::TouchController:
-    return "touch-controller";
-  case ScanHazard::SerialMemory:
-    return "serial-memory";
-  case ScanHazard::Bh1750Light:
-    return "bh1750-light";
+  case ScanHazard::UncheckedNeighbour:
+    return "unchecked-neighbour";
   }
   return "unknown";
 }
@@ -569,6 +565,7 @@ void scan_table_family_address_missing();
 void scan_table_group_hazards_differ();
 void scan_table_family_count_wrong();
 void scan_table_probe_wrong();
+void scan_table_group_wrong();
 
 [[nodiscard]] constexpr bool contains(std::span<const std::uint8_t> addresses,
                                       std::uint8_t address) noexcept {
@@ -627,6 +624,32 @@ void scan_table_probe_wrong();
   return false;
 }
 
+// Where a group helper may run and which families it tells apart. Each
+// group helper talks to fixed addresses, run_probe() sends a ShtPair step
+// that is not at 0x44 to 0x45. None is no group helper and fits any row.
+[[nodiscard]] constexpr bool group_fits(ScanProbe probe, std::uint8_t address,
+                                        ScanFamily family) noexcept {
+  switch (probe) {
+  case ScanProbe::None:
+    return true;
+  case ScanProbe::Climate0x40:
+    return address == 0x40 &&
+           (family == ScanFamily::Sht2x || family == ScanFamily::Hdc1080);
+  case ScanProbe::ShtPair:
+    return (address == 0x44 || address == 0x45) &&
+           (family == ScanFamily::Sht3x || family == ScanFamily::Sht4x);
+  case ScanProbe::Sensirion0x69:
+    return address == 0x69 &&
+           (family == ScanFamily::Sen5x || family == ScanFamily::Sps30);
+  case ScanProbe::Bosch:
+    return (address == 0x76 || address == 0x77) &&
+           (family == ScanFamily::Bme280 || family == ScanFamily::Bme68x ||
+            family == ScanFamily::Bmp3xx);
+  default:
+    return false;
+  }
+}
+
 } // namespace scan_detail
 
 // Checks a candidate table at build time. Every row must sit at an address
@@ -662,6 +685,8 @@ scan_checked_table(std::array<ScanRow, N> rows) {
     if (!scan_detail::solo_fits(row.solo, row.family) ||
         (!row.identifiable && row.group != ScanProbe::None))
       scan_detail::scan_table_probe_wrong();
+    if (!scan_detail::group_fits(row.group, row.address, row.family))
+      scan_detail::scan_table_group_wrong();
     for (std::size_t j = 0; j < N; ++j)
       if (j != i && rows[j].address == row.address &&
           row.group != ScanProbe::None && rows[j].group == row.group &&
@@ -690,7 +715,7 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .family = ScanFamily::Ltr553,
      .solo = ScanProbe::Ltr553,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::GpioExpander, ScanHazard::Bh1750Light},
+     .hazards = {ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     // MAX17048 at 0x36. Its VERSION register does not name the part and the
     // datasheet gives no id register, so no read tells it from another
@@ -782,13 +807,13 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .family = ScanFamily::Ens160,
      .solo = ScanProbe::Ens160,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::SerialMemory},
+     .hazards = {ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     {.address = 0x53,
      .family = ScanFamily::Ens160,
      .solo = ScanProbe::Ens160,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::SerialMemory},
+     .hazards = {ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     // The SGP40 and SGP41 give no product id, so a serial with good CRCs
     // names the family with the member unknown, sgp4x.h.
@@ -802,7 +827,7 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .family = ScanFamily::Sfa30,
      .solo = ScanProbe::Sfa30,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::StLpsBarometer, ScanHazard::TouchController},
+     .hazards = {ScanHazard::StLpsBarometer, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     // An MCP4725 ignores the SCD30 command byte 0xD1, scd30.h.
     {.address = 0x61,
@@ -836,43 +861,42 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .hazards = {ScanHazard::Imu},
      .identifiable = true},
     // identify_bosch() tells the three families apart from 0xD0 and 0x00.
-    // Other parts at 0x76 and 0x77, such as the TE MS5611, were not
-    // surveyed (bosch_identify.h).
+    // The TE MS5611 at 0x76 and 0x77 was not surveyed (bosch_identify.h).
     {.address = 0x76,
      .family = ScanFamily::Bme280,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::Bosch,
-     .hazards = {ScanHazard::I2cSwitch},
+     .hazards = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     {.address = 0x76,
      .family = ScanFamily::Bme68x,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::Bosch,
-     .hazards = {ScanHazard::I2cSwitch},
+     .hazards = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     {.address = 0x76,
      .family = ScanFamily::Bmp3xx,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::Bosch,
-     .hazards = {ScanHazard::I2cSwitch},
+     .hazards = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     {.address = 0x77,
      .family = ScanFamily::Bme280,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::Bosch,
-     .hazards = {ScanHazard::I2cSwitch},
+     .hazards = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     {.address = 0x77,
      .family = ScanFamily::Bme68x,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::Bosch,
-     .hazards = {ScanHazard::I2cSwitch},
+     .hazards = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     {.address = 0x77,
      .family = ScanFamily::Bmp3xx,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::Bosch,
-     .hazards = {ScanHazard::I2cSwitch},
+     .hazards = {ScanHazard::I2cSwitch, ScanHazard::UncheckedNeighbour},
      .identifiable = true},
 }});
 
@@ -931,7 +955,10 @@ struct ScanWarmBoot {
 struct ScanBoard {
   std::span<const std::uint8_t> reserved{}; // never touched
   ScanHazardSet absent{};                    // hazards the board rules out
-  ScanFamilySet excluded{};                  // families never probed for
+  // Families never probed for. An excluded family may still be on the
+  // bus, so every other family at its addresses is skipped too, because
+  // their probes would reach it. A declaration at an address wins over that.
+  ScanFamilySet excluded{};
   std::span<const ScanDeclared> declared{};
   std::span<const ScanPreference> preferences{};
   ScanWarmBoot warm_boot{};
@@ -980,7 +1007,8 @@ enum class ScanSkipReason : std::uint8_t {
   HazardPossible = 2,    // ScanSkip::hazard may sit there
   NotIdentifiable = 3,   // no read names this family, declare it
   Declared = 4,          // the board declared another family there
-  NotAllowedByBoard = 5, // the board excluded this family
+  // The board excluded this family, or another family at this address.
+  NotAllowedByBoard = 5,
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -1116,8 +1144,10 @@ check_board(const ScanBoard &board) noexcept {
 // list it. When a less intrusive probe finds its part, the more intrusive
 // one never runs (run_scan() stops at a found part). At 0x46 this puts the
 // BMP5xx register reads before the SHT4x command 0x89. Both run only when
-// the board ruled out the other family there, so the order is sound
-// either way.
+// the board ruled out Sht4xAt0x46 and Bmp5xxAt0x46, which says neither part
+// sits at 0x46. So the order is sound either way, and it matters only for
+// a board whose promise is wrong. A board with a part at 0x46 declares it,
+// and then only that family's probe runs there.
 // Rule 2. Then by probe number, so a plan is the same on every build.
 [[nodiscard]] constexpr bool step_before(const ScanStep &a,
                                          const ScanStep &b) noexcept {
@@ -1126,6 +1156,15 @@ check_board(const ScanBoard &board) noexcept {
   if (a.action != b.action)
     return std::to_underlying(a.action) < std::to_underlying(b.action);
   return std::to_underlying(a.probe) < std::to_underlying(b.probe);
+}
+
+// True when a family the board excluded has a row at `address`.
+[[nodiscard]] constexpr bool excluded_at(ScanFamilySet excluded,
+                                         std::uint8_t address) noexcept {
+  for (const auto &row : kScanTable)
+    if (row.address == address && excluded.has(row.family))
+      return true;
+  return false;
 }
 
 [[nodiscard]] constexpr bool prepares(const ScanBoard &board,
@@ -1139,8 +1178,9 @@ check_board(const ScanBoard &board) noexcept {
 // Builds the plan for a board. Usable in a constant expression, so a board
 // can check its plan with static_assert. Each pair of kScanTable gets the
 // first reason that applies, in this order. Reserved, Declared (another
-// family declared there), NotAllowedByBoard, NotIdentifiable (not
-// declared), HazardPossible (not declared). The pairs left become steps.
+// family declared there), NotAllowedByBoard (the family is excluded, or,
+// when nothing is declared there, another family at its address is),
+// NotIdentifiable (not declared), HazardPossible (not declared). The pairs left become steps.
 // Several pairs at one address that share a group helper become one step
 // of that helper. A pair alone at its address uses its solo helper.
 [[nodiscard]] constexpr std::expected<ScanPlan, ScanPlanError>
@@ -1166,6 +1206,8 @@ plan_scan(const ScanBoard &board) noexcept {
     } else if (declared) {
       eligible[i] = true;
       continue;
+    } else if (scan_detail::excluded_at(board.excluded, row.address)) {
+      skip.reason = ScanSkipReason::NotAllowedByBoard;
     } else if (!row.identifiable) {
       skip.reason = ScanSkipReason::NotIdentifiable;
     } else if (const auto hazard = row.hazards.first_not_in(board.absent);
@@ -1573,7 +1615,9 @@ from_bosch_variant(BoschVariant variant) noexcept {
 }
 
 // An Ambiguous Bosch answer settled by the family the board declared, with
-// that family's own identify(), which reads only its own id register.
+// that family's own identify(), which reads only its own id register. The
+// family came from the board, so the part is marked declared and the step
+// keeps BoschIdentifyError::Ambiguous in its detail.
 [[nodiscard]] inline StepAnswer
 bosch_declared(const BoschIo &bosch, std::uint8_t address,
                ScanFamily family) noexcept {
@@ -1581,7 +1625,10 @@ bosch_declared(const BoschIo &bosch, std::uint8_t address,
                         std::uint8_t chip_id) {
     auto part = found(address, f, variant);
     part.id = chip_id;
-    return found_answer(part);
+    part.declared = true;
+    auto answer = found_answer(part);
+    answer.detail = std::to_underlying(BoschIdentifyError::Ambiguous);
+    return answer;
   };
   switch (family) {
   case ScanFamily::Bme280:
@@ -1615,6 +1662,21 @@ bosch_declared(const BoschIo &bosch, std::uint8_t address,
       if (step.declared)
         return bosch_declared(bosch, step.address, *step.declared);
       return failed(ScanOutcome::Ambiguous, error);
+    }
+    // The chip id named the family, and the member or revision is not one
+    // the header knows. The family is reported with variant 0 and the
+    // error stays in the detail. A BME68x variant_id that names no member,
+    // or a BMP5xx REV_ID other than 0x32.
+    if (error == BoschIdentifyError::UnknownVariant ||
+        error == BoschIdentifyError::UnknownRevision) {
+      const bool bmp5xx = error == BoschIdentifyError::UnknownRevision;
+      auto part = found(step.address,
+                        bmp5xx ? ScanFamily::Bmp5xx : ScanFamily::Bme68x, 0);
+      part.id = bmp5xx ? result.bytes.reg_01 : result.bytes.reg_d0;
+      part.revision = bmp5xx ? result.bytes.reg_02 : std::nullopt;
+      auto answer = found_answer(part);
+      answer.detail = std::to_underlying(error);
+      return answer;
     }
     // ReadFailed before any byte came back is an empty address, or a part
     // that refused the first read.
@@ -1716,16 +1778,23 @@ template <typename Error>
     break; // the table refuses a row with no solo helper
   case ScanProbe::Ltr553: {
     const Ltr553 light(ltr553_io(io));
-    const auto id = light.identify();
-    if (!id)
-      return failed(id.error() == Ltr553Error::IdReadFailed
+    const auto result = light.identify();
+    const auto error =
+        result.identity ? std::optional<Ltr553Error>{} : result.identity.error();
+    // A part number and maker that match name the family, also with a
+    // revision the header does not know. That error stays in the detail.
+    if (error && *error != Ltr553Error::UnknownRevision)
+      return failed(*error == Ltr553Error::IdReadFailed &&
+                            !result.bytes.part_id
                         ? ScanOutcome::NoAnswer
                         : ScanOutcome::Unrecognized,
-                    id.error());
+                    *error);
     auto part = found(step.address, ScanFamily::Ltr553, 0);
-    part.id = id->part_id;
-    part.revision = static_cast<std::uint8_t>(id->part_id & 0x0Fu);
-    return found_answer(part);
+    part.id = *result.bytes.part_id;
+    part.revision = static_cast<std::uint8_t>(*result.bytes.part_id & 0x0Fu);
+    auto answer = found_answer(part);
+    answer.detail = error ? std::to_underlying(*error) : 0;
+    return answer;
   }
   case ScanProbe::Max17048Version: {
     const Max17048 gauge(max17048_io(io));
