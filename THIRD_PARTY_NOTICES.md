@@ -124,6 +124,7 @@ scale factors and timings. Facts are not copied code.
 | ScioSense ENS160 | ENS160 datasheet, version 1.3, SC-001224-DS-9, 2023-03-29 |
 | Awinic AW9523B, ST LPS22HB, ST LPS25HB, Analog Devices ADXL345 | Checked only for what a gas sensor identify transaction does to them at a shared address. AW9523B datasheet V1.1.1 (May 2016), LPS22HB DocID027083 Rev 6, LPS25HB DocID027112 Rev 4, ADXL345 datasheet Rev. G (table 19) |
 | Lite-On LTR-553ALS-WA | Datasheet Rev 1.0, as published by M5Stack for the CoreS3, https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/core/K128%20CoreS3/LTR-553ALS-WA.PDF |
+| Lite-On LTR-559ALS-01 | Datasheet Rev B, effective 07/09/2014, https://optoelectronics.liteon.com/upload/download/DS86-2013-0003/LTR-559ALS-01_DS_V1.pdf. Used only for the fact that its address and id bytes match the LTR-553 |
 | Analog Devices MAX17048 | MAX17048/MAX17049 datasheet, 19-6171 Rev 7, 11/16, https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17048-MAX17049.pdf |
 | Sensirion SCD40, SCD41, SCD43 | SCD4x datasheet, version 1.7, April 2025, https://sensirion.com/resource/datasheet/scd4x |
 | Sensirion SCD30 | SCD30 Interface Description, version 1.0 D1, May 2020, https://sensirion.com/resource/user_guide/scd30/interface_description, and SCD30 datasheet, version 1.0 D1, May 2020 |

@@ -79,6 +79,8 @@ namespace embedded_sensor_codecs {
 // The I2C families the planner knows. The numbers never change once
 // released. 0 is never used. Ordered by first address.
 enum class ScanFamily : std::uint8_t {
+  // LTR-553, or an LTR-559 that reads the same id bytes at 0x23. No read
+  // tells them apart, so the report never says which one (ltr553.h).
   Ltr553 = 1,
   Max17048 = 2,
   Aht2x = 3,
@@ -710,7 +712,9 @@ scan_checked_table(std::array<ScanRow, N> rows) {
 // row come from the comment at the family's identify() and at the helper in
 // `group`, see ScanHazard.
 inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
-    // LTR553 at 0x23. PART_ID then MANUFAC_ID, read only (ltr553.h).
+    // LTR553 at 0x23. PART_ID then MANUFAC_ID, read only (ltr553.h). An
+    // LTR-559 reads the same bytes, so a match names the LTR-553 or LTR-559
+    // pair and never which one.
     {.address = 0x23,
      .family = ScanFamily::Ltr553,
      .solo = ScanProbe::Ltr553,

@@ -77,6 +77,12 @@ enum class [[nodiscard]] Ltr553Error : std::uint8_t {
 // What identify() found. The LTR-553 has no serial number. PART_ID holds
 // the part number in bits 7:4 and the revision in bits 3:0, 0x9 and 0x2
 // at reset (datasheet p. 20).
+// The Lite-On LTR-559ALS-01 reads the same bytes at the same address,
+// PART_ID 0x92 and MANUFAC_ID 0x05 at 0x23 (LTR-559ALS-01 datasheet Rev B,
+// p. 12, p. 13 and p. 20). No register tells the two apart, so a match
+// names the LTR-553 or LTR-559 pair and never which one. This header does
+// not say its other calls fit the LTR-559, since only the LTR-553
+// datasheet was checked for them.
 struct Ltr553Identity {
   std::uint8_t part_number = 0;     // PART_ID bits 7:4
   std::uint8_t revision = 0;        // PART_ID bits 3:0
@@ -152,7 +158,9 @@ public:
   // byte that does not match, so another part at 0x23 sees one register
   // pointer write of 0x86 and one read. A BH1750 light sensor and PCF8574
   // or MCP23017 GPIO expanders can sit at 0x23. Their datasheets were not
-  // checked against that pointer byte.
+  // checked against that pointer byte. An LTR-559 reads the same id bytes,
+  // so a match names the LTR-553 or LTR-559 pair and never which one, see
+  // Ltr553Identity.
   [[nodiscard]] Ltr553IdentifyResult identify() const noexcept {
     Ltr553IdentifyResult result;
     if (io_.read == nullptr)
