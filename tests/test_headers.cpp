@@ -1,0 +1,28 @@
+// Every public header together, compiled the way the device builds them,
+// with -fno-exceptions and -fno-rtti (see CMakeLists.txt). Nothing here may
+// need exceptions, RTTI or the heap.
+
+#include "embedded_sensor_codecs/ltr553.h"
+#include "embedded_sensor_codecs/max17048.h"
+#include "embedded_sensor_codecs/module.h"
+#include "embedded_sensor_codecs/pms_frame.h"
+#include "embedded_sensor_codecs/pms_status.h"
+#include "embedded_sensor_codecs/sen6x.h"
+#include "embedded_sensor_codecs/version.h"
+
+#include <string_view>
+
+namespace codecs = embedded_sensor_codecs;
+
+static_assert(codecs::kVersion == EMBEDDED_SENSOR_CODECS_VERSION_STRING);
+static_assert(codecs::kVersionMajor == EMBEDDED_SENSOR_CODECS_VERSION_MAJOR);
+// The decoders run at compile time.
+static_assert(codecs::Max17048::decode(0xd200, 0x6400).millivolts == 4200);
+static_assert(*codecs::Sen6x::decode_sen63c({1, 2, 3, 4, 5, 6, 7}).co2_ppm == 7);
+static_assert(codecs::plantower::classify({.present = true}, 0) ==
+              codecs::plantower::Reading::Valid);
+
+int main() {
+  codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
+  return parser.push(0x42).has_value() ? 1 : 0;
+}

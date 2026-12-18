@@ -1,0 +1,168 @@
+# CXX_STANDARD 23 needs CMake 3.20.
+cmake_minimum_required(VERSION 3.20)
+
+# Reproducible images. The compiler writes source paths into debug info. Map
+# this checkout and its build directory to fixed names so no image or ELF
+# holds a checkout path. Consumers that map paths themselves can turn this
+# off. Our code never uses __FILE__.
+option(EMBEDDED_SENSOR_CODECS_MAP_PATHS
+       "Map this checkout's paths to fixed names in macros and debug info" ON)
+# The checkout map is also public, because a consumer's debug info names the
+# public header directory. It maps only this checkout. When the build
+# directory sits inside the checkout, GCC applies the last matching map, so
+# the build map comes last.
+set(embedded_sensor_codecs_public_path_options "")
+set(embedded_sensor_codecs_path_options "")
+if(EMBEDDED_SENSOR_CODECS_MAP_PATHS)
+    get_filename_component(esc_source_real "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+    get_filename_component(esc_binary_real "${CMAKE_CURRENT_BINARY_DIR}" REALPATH)
+    foreach(esc_dir IN ITEMS "${CMAKE_CURRENT_LIST_DIR}" "${esc_source_real}")
+        list(APPEND embedded_sensor_codecs_public_path_options
+             "-ffile-prefix-map=${esc_dir}=embedded-sensor-codecs")
+    endforeach()
+    foreach(esc_dir IN ITEMS "${CMAKE_CURRENT_BINARY_DIR}" "${esc_binary_real}")
+        list(APPEND embedded_sensor_codecs_path_options
+             "-ffile-prefix-map=${esc_dir}=embedded-sensor-codecs-build")
+    endforeach()
+    list(REMOVE_DUPLICATES embedded_sensor_codecs_public_path_options)
+    list(REMOVE_DUPLICATES embedded_sensor_codecs_path_options)
+endif()
+
+set(embedded_sensor_codecs_sources "src/pms_frame.cpp")
+
+# Settings both the host and the ESP-IDF library take.
+function(embedded_sensor_codecs_common target)
+    set_target_properties(${target} PROPERTIES
+        CXX_STANDARD 23
+        CXX_STANDARD_REQUIRED ON)
+    target_compile_options(${target}
+        PUBLIC ${embedded_sensor_codecs_public_path_options}
+        PRIVATE -ffunction-sections -fdata-sections ${embedded_sensor_codecs_path_options})
+endfunction()
+
+if(ESP_PLATFORM)
+    idf_component_register(
+        SRCS ${embedded_sensor_codecs_sources}
+        INCLUDE_DIRS "include"
+    )
+    embedded_sensor_codecs_common(${COMPONENT_LIB})
+    # ESP-IDF adds its own -std=gnu++26 (v6.1) as a build wide compile option,
+    # which lands after the flag that CXX_STANDARD writes. This option comes
+    # last, so an SDK default change cannot move the dialect of this
+    # component's own source. CI checks the last -std flag.
+    target_compile_options(${COMPONENT_LIB} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-std=gnu++23>")
+else()
+    project(embedded_sensor_codecs VERSION 1.0.0 LANGUAGES CXX)
+    # Strict -std=c++23 on the host, the dialect the OpenSensor firmware host
+    # tests use. The ESP-IDF build above uses gnu++23 like the firmware.
+    if(NOT DEFINED CMAKE_CXX_EXTENSIONS)
+        set(CMAKE_CXX_EXTENSIONS OFF)
+    endif()
+
+    # One release number in four places. The version.h macros, this project()
+    # call, version in idf_component.yml and the newest heading in
+    # CHANGELOG.md must agree, or configuring fails.
+    set(esc_header "${CMAKE_CURRENT_LIST_DIR}/include/embedded_sensor_codecs/version.h")
+    foreach(part IN ITEMS MAJOR MINOR PATCH)
+        file(STRINGS "${esc_header}" esc_line
+             REGEX "^#define EMBEDDED_SENSOR_CODECS_VERSION_${part} [0-9]+$")
+        if(NOT esc_line MATCHES " ([0-9]+)$")
+            message(FATAL_ERROR "version.h has no EMBEDDED_SENSOR_CODECS_VERSION_${part}")
+        endif()
+        set(esc_header_${part} ${CMAKE_MATCH_1})
+    endforeach()
+    set(esc_header_version
+        "${esc_header_MAJOR}.${esc_header_MINOR}.${esc_header_PATCH}")
+    file(STRINGS "${esc_header}" esc_line
+         REGEX "^#define EMBEDDED_SENSOR_CODECS_VERSION_STRING \"[^\"]*\"$")
+    string(REGEX REPLACE "^.*\"([^\"]*)\"$" "\\1" esc_header_string "${esc_line}")
+    file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/idf_component.yml" esc_line
+         REGEX "^version: \"[^\"]*\"$")
+    string(REGEX REPLACE "^version: \"([^\"]*)\"$" "\\1" esc_manifest_version "${esc_line}")
+    file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/CHANGELOG.md" esc_line
+         REGEX "^## \\[[^]]*\\]" LIMIT_COUNT 1)
+    string(REGEX REPLACE "^## \\[([^]]*)\\].*$" "\\1" esc_changelog_version "${esc_line}")
+    foreach(esc_other IN ITEMS PROJECT_VERSION esc_header_string
+            esc_manifest_version esc_changelog_version)
+        if(NOT "${${esc_other}}" STREQUAL "${esc_header_version}")
+            message(FATAL_ERROR "Version mismatch. version.h says "
+                "${esc_header_version}, ${esc_other} says '${${esc_other}}'")
+        endif()
+    endforeach()
+
+    # A top level host build writes compile_commands.json for clangd (.clangd).
+    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+    endif()
+
+    option(ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+    add_library(embedded_sensor_codecs STATIC ${embedded_sensor_codecs_sources})
+    add_library(walkthru_earth::embedded_sensor_codecs ALIAS embedded_sensor_codecs)
+    target_include_directories(embedded_sensor_codecs PUBLIC
+        "${CMAKE_CURRENT_LIST_DIR}/include")
+    # The public headers need std::expected, so consumers need C++23 too.
+    target_compile_features(embedded_sensor_codecs PUBLIC cxx_std_23)
+    # Prove the library builds the way it runs on device.
+    target_compile_options(embedded_sensor_codecs PRIVATE
+        -fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic)
+    if(ENABLE_SANITIZERS)
+        target_compile_options(embedded_sensor_codecs PUBLIC
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(embedded_sensor_codecs PUBLIC
+            -fsanitize=address,undefined -fno-sanitize-recover=all)
+    endif()
+    embedded_sensor_codecs_common(embedded_sensor_codecs)
+endif()
+
+if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+    include(CTest)
+    if(BUILD_TESTING)
+        target_compile_options(embedded_sensor_codecs PRIVATE -Werror)
+        set(esc_warnings -Wall -Wextra -Wpedantic -Werror)
+
+        function(embedded_sensor_codecs_test name)
+            add_executable(${name} "tests/${name}.cpp")
+            target_link_libraries(${name} PRIVATE embedded_sensor_codecs)
+            target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests")
+            set_target_properties(${name} PROPERTIES
+                CXX_STANDARD 23
+                CXX_STANDARD_REQUIRED ON)
+            target_compile_options(${name} PRIVATE ${esc_warnings})
+            add_test(NAME ${name} COMMAND ${name})
+        endfunction()
+        foreach(esc_test IN ITEMS test_pms_frame test_pms_status test_sen6x
+                test_ltr553 test_max17048 test_module test_headers)
+            embedded_sensor_codecs_test(${esc_test})
+        endforeach()
+        # The headers must hold up without exceptions and RTTI, as on device.
+        target_compile_options(test_headers PRIVATE -fno-exceptions -fno-rtti)
+
+        # Negative compiles. Each source must fail to build, and the build
+        # output must name the reason, so a broken header cannot pass for an
+        # intended refusal. The targets are not part of the normal build.
+        function(embedded_sensor_codecs_refused name needle)
+            add_library(${name} OBJECT EXCLUDE_FROM_ALL "tests/negative/${name}.cpp")
+            target_link_libraries(${name} PRIVATE embedded_sensor_codecs)
+            set_target_properties(${name} PROPERTIES
+                CXX_STANDARD 23
+                CXX_STANDARD_REQUIRED ON)
+            target_compile_options(${name} PRIVATE ${esc_warnings})
+            add_test(NAME refuses_${name}
+                COMMAND ${CMAKE_COMMAND}
+                    -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                    -DTARGET=${name}
+                    -DCONFIG=$<CONFIG>
+                    "-DNEEDLE=${needle}"
+                    -P "${CMAKE_CURRENT_LIST_DIR}/tests/expect_build_failure.cmake")
+            # Builds in one tree must not run at the same time.
+            set_tests_properties(refuses_${name} PROPERTIES RESOURCE_LOCK build_tree)
+        endfunction()
+        embedded_sensor_codecs_refused(missing_column
+            "module_column_missing_from_board_fields")
+        embedded_sensor_codecs_refused(missing_selected_column
+            "module_column_missing_from_board_fields")
+        embedded_sensor_codecs_refused(dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(short_crc_word "sen6x_crc8")
+    endif()
+endif()
