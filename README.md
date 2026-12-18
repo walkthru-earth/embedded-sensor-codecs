@@ -473,9 +473,10 @@ The default rules follow.
 - An excluded family is never probed for. It may still be on the bus, so the other families at its addresses are skipped too, because their probes would reach it. Declare the part instead when the board knows which one it is.
 - The LTR553 is found by `Ltr553::identify()`, which reads PART_ID and then MANUFAC_ID and writes no register. It runs once the board rules out `UncheckedNeighbour`. The LTR-559 reads the same id bytes at the same address (LTR-559ALS-01 datasheet Rev B, p. 12 and p. 20). No read tells the two apart, so a match names the LTR-553 or LTR-559 pair and never which one. The `ltr553.h` driver was checked only against the LTR-553 datasheet.
 - No read can name a MAX17048 or an AHT10, AHT20 or AHT21. The MAX17048 VERSION register holds the production version of the IC, not a part id, and its datasheet has no other id. An AHT gives one status byte. The planner skips these as `NotIdentifiable`, and the board firmware developer declares them. An AHT needs its variant. A declared MAX17048 is confirmed by one VERSION read and a declared AHT by one status read.
-- A declared part settles its address. Only its own family runs there, and the other families there are skipped as `Declared`. Two parts cannot share one address, so the hazards there no longer apply.
+- A declared part settles its address. Only its own family runs there, and the other families there are skipped as `Declared`. Two parts cannot share one address, so the hazards there no longer apply. A declared member must fit the address, so an SHT2x member at 0x41 can only be the Si7013, and `plan_scan()` refuses any other with `VariantInvalid`.
+- A declared Bosch family runs its own `identify()` when the shared id sequence fails on a read, so a BME280 with a good 0xD0 is found while 0x00 does not read. An id that names another family is still a `Conflict`.
 - Register reads go before command writes at one address. A step that finds its part ends the probing at that address. At 0x46 both families run only when the board rules out `Sht4xAt0x46` and `Bmp5xxAt0x46`, which says neither part is there. A board with a part at 0x46 declares it, and then only that family's probe runs.
-- The SCD4x and SEN6x warm-boot prepares write to the sensor and run only when `warm_boot` turns them on. A sleeping SPS30 reads as an empty address. Wake it first.
+- The SCD4x and SEN6x warm-boot prepares write to the sensor and run only when `warm_boot` turns them on. The SEN6x prepare needs `I2cScanIo::millis`, and `run_scan()` refuses with `ClockUnset` before any bus traffic when it is missing. A sleeping SPS30 reads as an empty address. Wake it first.
 - An ADXL345 at 0x53 is no hazard. Its id at 0x00 reads 0xE5, so the ENS160 probe stops before the register 0x01 the ADXL345 forbids.
 
 A worked example. The board has a MAX17048 fuel gauge at 0x36 and an OV5640 camera at 0x3C, and no IMU on this bus. An SPS30 sits at 0x69 and a SEN63C at 0x6B. The board knows its 0x69 sensor is an SPS30, so it asks that family first and the SPS30 never gets the SEN5x command.
@@ -493,10 +494,11 @@ constexpr auto kPlan = esc::plan_scan(kBoard);
 static_assert(kPlan && kPlan->step_count == 6);
 
 const esc::I2cScanIo io{.context = my_bus, .write = i2c_write, .read = i2c_read,
-                        .write_read = i2c_write_read, .delay_ms = sleep_ms, .probe = nullptr};
+                        .write_read = i2c_write_read, .delay_ms = sleep_ms, .probe = nullptr,
+                        .millis = uptime_ms};
 
 void scan_at_boot() {
-  const auto report = esc::run_scan(*kPlan, io, now_ms());
+  const auto report = esc::run_scan(*kPlan, io);
   if (!report) return;
   for (const auto &part : report->found_list()) {
     const auto name = esc::scan_family_name(part.family);
@@ -518,15 +520,15 @@ void scan_at_boot() {
 | 0x69 | `identify_sensirion_0x69()`, SPS30 first | SPS30 found with serial and firmware |
 | 0x6B | `Sen6x::identify()` | SEN63C found with serial and firmware |
 
-`I2cScanIo` has one optional callback, `probe`, which sends the address with the write bit and nothing else. An address that NACKs it gets no other traffic. That is the SMBus Quick Command (SMBus 3.3, 6.5.1), and some SMBus devices take it as a command to switch something on or off. Leave `probe` empty when the bus may hold one.
+`I2cScanIo` has two optional callbacks. `probe` sends the address with the write bit and nothing else. An address that NACKs it gets no identify traffic. A warm-boot prepare runs before the probe, so an address with a prepare turned on still gets that traffic. That is the SMBus Quick Command (SMBus 3.3, 6.5.1), and some SMBus devices take it as a command to switch something on or off. Leave `probe` empty when the bus may hold one. `millis` is a monotonic millisecond clock, needed only for the SEN6x warm-boot prepare.
 
-`ScanOutcome` says what each step learned. `Found`, `Confirmed` and `Conflict` add a part to the report. `Confirmed` is a declared MAX17048 or AHT that answered its confirm read, and its member is the board's. A `Found` step may still carry its helper's error in `detail` when the id named the family but not the member or revision, a BME68x `variant_id`, a BMP5xx `REV_ID` other than 0x32 or an LTR553 revision other than 0x2. The family is reported with variant 0. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
+`ScanOutcome` says what each step learned. `Found`, `Confirmed` and `Conflict` add a part to the report. `Confirmed` is a declared MAX17048 or AHT that answered its confirm read, and its member is the board's. A `Found` step may still carry its helper's error in `detail` when the id named the family but not the member or revision, a BME68x `variant_id`, a BMP5xx `REV_ID` other than 0x32 or an LTR553 revision other than 0x2. The family is reported with variant 0. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer` means no transaction of the step succeeded, most often an empty address. `Unrecognized` means something answered and no reply named a family, or a later transaction failed, and `detail` keeps the helper's error. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
 
 What the planner does not know.
 
 - Any part not in its table. A board with such a part must reserve its address. The planner never proves an address is free.
 - Whether a hazard is really absent. That is the board's promise.
-- A SEN6x stopped by the warm-boot prepare. Its stop time is in `sen6x_stopped_ms`, and the board's own `Sen6x` must not start a SEN63C, a SEN69C or an unknown member until `Sen6x::kCo2ConditioningMs` after it.
+- A SEN6x stopped by the warm-boot prepare. `sen6x_stopped_ms` holds the `millis` reading taken right before the stop, and the board's own `Sen6x` must not start a SEN63C, a SEN69C or an unknown member until `Sen6x::kCo2ConditioningMs` after it.
 - Nothing here has run on hardware. The tests use models written from the family headers.
 
 ### Module columns

@@ -348,6 +348,26 @@ static_assert(refusal(std::array<ScanDeclared, 1>{
 static_assert(refusal(std::array<ScanDeclared, 1>{
                   {{.address = 0x6B, .family = ScanFamily::Sen6x,
                     .variant = 9}}}) == ScanPlanError::VariantInvalid);
+// A declaration lifts the RegisterCodec hazard at 0x41, so only the member
+// that can sit there may be declared, a Si7013 with AD0 high (sht2x.h).
+static_assert(
+    refusal(std::array<ScanDeclared, 1>{
+        {{.address = 0x41,
+          .family = ScanFamily::Sht2x,
+          .variant = std::to_underlying(codecs::Sht2xVariant::Sht21)}}}) ==
+    ScanPlanError::VariantInvalid);
+static_assert(
+    refusal(std::array<ScanDeclared, 1>{
+        {{.address = 0x41,
+          .family = ScanFamily::Sht2x,
+          .variant = std::to_underlying(codecs::Sht2xVariant::Si7013)}}}) ==
+    ScanPlanError{});
+static_assert(
+    refusal(std::array<ScanDeclared, 1>{
+        {{.address = 0x40,
+          .family = ScanFamily::Sht2x,
+          .variant = std::to_underlying(codecs::Sht2xVariant::Sht21)}}}) ==
+    ScanPlanError{});
 static_assert(refusal(std::array<ScanDeclared, 1>{
                   {{.address = 0x36, .family = ScanFamily::Max17048,
                     .variant = 1}}}) == ScanPlanError::VariantInvalid);
@@ -380,12 +400,14 @@ struct Model {
   // The address header alone with the write bit, an SMBus Quick Command.
   virtual bool quick() { return true; }
   bool violated = false; // a transaction changed or could harm the part
+  std::vector<std::uint32_t> write_times; // the bus clock at each write
 };
 
 struct Bus {
   std::map<std::uint8_t, Model *> models;
   std::vector<std::uint8_t> touched; // the address of every transaction
   std::vector<std::uint32_t> delays;
+  std::uint32_t clock = 0; // milliseconds, moved only by delay_ms
 
   void place(std::uint8_t address, Model &model) { models[address] = &model; }
 
@@ -401,12 +423,16 @@ struct Bus {
             .read = read,
             .write_read = write_read,
             .delay_ms = delay,
-            .probe = with_probe ? probe : nullptr};
+            .probe = with_probe ? probe : nullptr,
+            .millis = millis};
   }
 
   static bool write(void *context, std::uint8_t address,
                     std::span<const std::uint8_t> data) {
-    auto *model = static_cast<Bus *>(context)->at(address);
+    auto &bus = *static_cast<Bus *>(context);
+    auto *model = bus.at(address);
+    if (model != nullptr)
+      model->write_times.push_back(bus.clock);
     return model != nullptr && model->write(data);
   }
   static bool read(void *context, std::uint8_t address,
@@ -421,7 +447,12 @@ struct Bus {
     return model != nullptr && model->write_read(out, in);
   }
   static void delay(void *context, std::uint32_t milliseconds) {
-    static_cast<Bus *>(context)->delays.push_back(milliseconds);
+    auto &bus = *static_cast<Bus *>(context);
+    bus.delays.push_back(milliseconds);
+    bus.clock += milliseconds;
+  }
+  static std::uint32_t millis(void *context) {
+    return static_cast<Bus *>(context)->clock;
   }
   static bool probe(void *context, std::uint8_t address) {
     auto *model = static_cast<Bus *>(context)->at(address);
@@ -527,6 +558,8 @@ struct RegisterModel : Model {
   // Registers past this end are not in the map.
   std::uint8_t map_end = 0xFF;
   std::uint8_t pointer_mask = 0xFF; // ST parts use bit 7 for auto increment
+  std::optional<std::uint8_t> fails; // a register whose read fails
+  int reads_left = -1;               // reads before every read fails, -1 none
 
   void touch(std::uint8_t reg) {
     if (forbidden && reg == *forbidden)
@@ -546,6 +579,10 @@ struct RegisterModel : Model {
     return true;
   }
   bool read(std::span<std::uint8_t> data) override {
+    if (reads_left == 0 || (fails && pointer == *fails))
+      return false;
+    if (reads_left > 0)
+      --reads_left;
     for (auto &byte : data) {
       touch(pointer);
       byte = regs[pointer++];
@@ -705,10 +742,9 @@ std::unique_ptr<RegisterModel> registers(
 // ---------------------------------------------------------------- runs
 
 [[nodiscard]] codecs::ScanReport run(const codecs::ScanPlan &plan, Bus &bus,
-                                     bool with_probe = false,
-                                     std::uint32_t now_ms = 0) {
+                                     bool with_probe = false) {
   const auto io = bus.io(with_probe);
-  const auto report = codecs::run_scan(plan, io, now_ms);
+  const auto report = codecs::run_scan(plan, io);
   CHECK(report.has_value());
   return report ? *report : codecs::ScanReport{};
 }
@@ -1302,7 +1338,9 @@ void warm_boot() {
 
   scd41->commands.clear();
   sen63c->commands.clear();
-  const auto report = run(*kWarm, bus, true, 12345);
+  sen63c->write_times.clear();
+  bus.clock = 12345;
+  const auto report = run(*kWarm, bus, true);
   CHECK(report.found_at(0x62).has_value());
   CHECK(report.found_at(0x6B).has_value());
   // wake_up was turned off, so only the stop is sent before identify().
@@ -1310,7 +1348,11 @@ void warm_boot() {
         scd41->commands[1] == 0x3682);
   CHECK(sen63c->commands.size() >= 2 && sen63c->commands[0] == 0x0104 &&
         sen63c->commands[1] == 0xD002);
-  CHECK(report.sen6x_stopped_ms == 12345u);
+  // The stop time is the clock right before the stop, after the SCD4x
+  // prepare and identify() waited, not the time the scan began.
+  CHECK(!sen63c->write_times.empty());
+  CHECK(report.sen6x_stopped_ms == sen63c->write_times[0]);
+  CHECK(*report.sen6x_stopped_ms > 12345u + 500u);
   CHECK(std::find(bus.delays.begin(), bus.delays.end(), 1400u) !=
         bus.delays.end());
 }
@@ -1364,6 +1406,70 @@ void io_unset() {
   io.write_read = nullptr;
   CHECK(!codecs::run_scan(*kDefault, io).has_value());
   CHECK(bus.touched.empty());
+
+  // A plan that stops a SEN6x needs the clock, since 0 is a valid time.
+  io = bus.io(true);
+  io.millis = nullptr;
+  CHECK(codecs::run_scan(*kWarm, io).error() ==
+        codecs::ScanRunError::ClockUnset);
+  CHECK(bus.touched.empty());
+  // Without that prepare the clock is not needed.
+  CHECK(codecs::run_scan(*kDefault, io).has_value());
+}
+
+// A part that answered and then failed a later transaction is
+// Unrecognized, with the helper's error kept. NoAnswer stays for a step
+// where nothing succeeded.
+void later_failure() {
+  // An ENS160 that gives 0x60 and then fails the read of 0x01.
+  auto ens160 = registers({{0x00, 0x60}, {0x01, 0x01}});
+  ens160->reads_left = 1;
+  // A SEN6x whose product type names no member and that NACKs the
+  // product name command.
+  auto sen6x_part = sen6x("0x99999999", "X");
+  Bus bus;
+  bus.place(0x52, *ens160);
+  bus.place(0x6B, *sen6x_part);
+  const auto report = run(*kOpen, bus);
+  const auto gas = result_at(report, 0x52, ScanProbe::Ens160);
+  CHECK(gas && gas->outcome == ScanOutcome::Unrecognized);
+  CHECK(gas->detail == std::to_underlying(codecs::Ens160Error::ReadFailed));
+  const auto pm = result_at(report, 0x6B, ScanProbe::Sen6x);
+  CHECK(pm && pm->outcome == ScanOutcome::Unrecognized);
+  CHECK(pm->detail == std::to_underlying(codecs::Sen6xError::WriteNack));
+  // An empty address is still NoAnswer.
+  CHECK(result_at(report, 0x53, ScanProbe::Ens160)->outcome ==
+        ScanOutcome::NoAnswer);
+  CHECK(!report.found_at(0x52) && !report.found_at(0x6B));
+}
+
+// A declared Bosch family runs its own identify() when the shared sequence
+// fails on a read, so a BME280 with a good 0xD0 is found while 0x00 fails.
+void declared_bosch_read_failed() {
+  auto bme280 = registers({{0xD0, 0x60}});
+  bme280->fails = 0x00;
+  Bus bus;
+  bus.place(0x76, *bme280);
+  const auto undeclared = run(*kOpen, bus);
+  CHECK(result_at(undeclared, 0x76, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::Unrecognized);
+  CHECK(!undeclared.found_at(0x76));
+
+  constexpr std::array<ScanDeclared, 1> kBme280{
+      {{.address = 0x76, .family = ScanFamily::Bme280, .variant = 0}}};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kBme280});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  const auto step = result_at(report, 0x76, ScanProbe::Bosch);
+  CHECK(step && step->outcome == ScanOutcome::Found);
+  CHECK(step->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::ReadFailed));
+  const auto part = report.found_at(0x76);
+  CHECK(part && part->family == ScanFamily::Bme280);
+  CHECK(part->variant == std::to_underlying(codecs::Bme280Variant::Bme280));
+  CHECK(part->id == 0x60);
+  CHECK(!bme280->violated);
 }
 
 void names() {
@@ -1377,6 +1483,8 @@ void names() {
         "mode-write");
   CHECK(codecs::scan_probe_name(ScanProbe::Sensirion0x69) == "sensirion-0x69");
   CHECK(codecs::scan_probe_name(ScanProbe::Ltr553) == "ltr553");
+  CHECK(std::string_view(codecs::scan_run_error_name(
+            codecs::ScanRunError::ClockUnset)) == "clock-unset");
   CHECK(codecs::scan_hazard_name(ScanHazard::UncheckedNeighbour) ==
         "unchecked-neighbour");
   for (std::uint8_t value = 1; value <= codecs::kScanHazardCount; ++value)
@@ -1402,6 +1510,8 @@ int main() {
   declared_family_conflict();
   bosch_unknown_member();
   ltr553_wrong_maker();
+  later_failure();
+  declared_bosch_read_failed();
   warm_boot();
   scd4x_variant_unavailable();
   asleep_sps30();

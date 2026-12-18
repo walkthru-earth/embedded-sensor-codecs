@@ -939,9 +939,9 @@ struct ScanPreference {
 //    stop periodic measurement with 530 ms of waits (scd4x.h). Without it a
 //    sensor left measuring by an earlier boot most likely NACKs
 //    identify(), which looks like an empty address (scd4x.h).
-//  - sen6x runs Sen6x::stop_after_warm_reboot(now_ms), Stop Measurement and
-//    a 1400 ms wait (sen6x.h). The report keeps `now_ms` in
-//    ScanReport::sen6x_stopped_ms. On a SEN63C, a SEN69C or an unknown
+//  - sen6x runs Sen6x::stop_after_warm_reboot(), Stop Measurement and a
+//    1400 ms wait (sen6x.h). It needs I2cScanIo::millis. The clock is read
+//    right before the stop and kept in ScanReport::sen6x_stopped_ms. On a SEN63C, a SEN69C or an unknown
 //    variant the board's own driver must not start measuring before
 //    Sen6x::kCo2ConditioningMs after it (sen6x.h 4.8.1), because its own
 //    Sen6x instance did not see the stop.
@@ -976,7 +976,9 @@ enum class [[nodiscard]] ScanPlanError : std::uint8_t {
   DeclaredTwice = 3,         // two declarations at one address
   DeclaredReserved = 4,      // a declared address is also reserved
   DeclaredExcluded = 5,      // a declared family is also excluded
-  VariantInvalid = 6,        // not a value of the family's variant enum
+  // Not a value of the family's variant enum, or a member that cannot sit
+  // at the declared address, such as an SHT21 at 0x41 (sht2x.h).
+  VariantInvalid = 6,
   VariantRequired = 7,       // the AHT family without its variant
   PreferenceInvalid = 8,     // no choice of order at that address for it
 };
@@ -1100,6 +1102,18 @@ declared_at(std::span<const ScanDeclared> declared,
   return false;
 }
 
+// A declared member must be able to use the declared address. Only the
+// SHT2x family ties an address to a member, 0x41 is a Si7013 with AD0 high
+// (sht2x.h). A declaration lifts the hazards of its address, so a wrong
+// member there would let a write through that the board did not mean.
+[[nodiscard]] constexpr bool
+scan_variant_fits_address(ScanFamily family, std::uint8_t variant,
+                          std::uint8_t address) noexcept {
+  if (family != ScanFamily::Sht2x)
+    return true;
+  return Sht2x::valid_address(address, static_cast<Sht2xVariant>(variant));
+}
+
 [[nodiscard]] constexpr std::expected<void, ScanPlanError>
 check_board(const ScanBoard &board) noexcept {
   for (const auto address : board.reserved)
@@ -1118,7 +1132,10 @@ check_board(const ScanBoard &board) noexcept {
       return std::unexpected(ScanPlanError::DeclaredReserved);
     if (board.excluded.has(entry.family))
       return std::unexpected(ScanPlanError::DeclaredExcluded);
-    if (entry.variant != 0 && !scan_variant_valid(entry.family, entry.variant))
+    if (entry.variant != 0 &&
+        (!scan_variant_valid(entry.family, entry.variant) ||
+         !scan_variant_fits_address(entry.family, entry.variant,
+                                    entry.address)))
       return std::unexpected(ScanPlanError::VariantInvalid);
     if (entry.variant == 0 && entry.family == ScanFamily::Aht2x)
       return std::unexpected(ScanPlanError::VariantRequired);
@@ -1298,7 +1315,11 @@ plan_scan(const ScanBoard &board) noexcept {
 //    SMBus Quick Command (SMBus specification 3.3, 6.5.1), which some
 //    SMBus devices take as a command to turn a function on or off. Leave
 //    it empty when the bus may hold such a device. With it, an address
-//    whose header gets a NACK skips its identify steps.
+//    whose header gets a NACK skips its identify steps. A warm-boot
+//    prepare runs before the probe, so an address with a prepare still gets
+//    that traffic.
+//  - `millis`, a monotonic millisecond clock. Required when the plan stops
+//    a SEN6x after a warm boot, unused otherwise.
 // A Sensirion SCD30 stretches the clock up to 150 ms (scd30.h). Set the
 // controller timeout for that before a scan that may reach 0x61.
 struct I2cScanIo {
@@ -1312,10 +1333,14 @@ struct I2cScanIo {
                      std::span<std::uint8_t> in) = nullptr;
   void (*delay_ms)(void *context, std::uint32_t milliseconds) = nullptr;
   bool (*probe)(void *context, std::uint8_t address) = nullptr;
+  std::uint32_t (*millis)(void *context) = nullptr;
 };
 
 enum class [[nodiscard]] ScanRunError : std::uint8_t {
   IoUnset = 1, // write, read, write_read or delay_ms missing, no bus traffic
+  // The plan stops a SEN6x after a warm boot and `millis` is missing, no
+  // bus traffic. The stop time is a real clock reading, never 0.
+  ClockUnset = 2,
 };
 
 [[nodiscard]] constexpr const char *
@@ -1323,6 +1348,8 @@ scan_run_error_name(ScanRunError error) noexcept {
   switch (error) {
   case ScanRunError::IoUnset:
     return "io-unset";
+  case ScanRunError::ClockUnset:
+    return "clock-unset";
   }
   return "unknown";
 }
@@ -1335,8 +1362,10 @@ enum class ScanOutcome : std::uint8_t {
   // The device names another family or member than the board declared.
   // The found entry holds what the device said.
   Conflict = 3,
-  NoAnswer = 4, // the first transaction failed, most often an empty address
-  // Something answered, but no reply fits a family of the step
+  // No transaction of the step succeeded, most often an empty address.
+  NoAnswer = 4,
+  // Something answered, but no reply fits a family of the step, or a later
+  // transaction failed. The helper's error stays in the detail.
   Unrecognized = 5,
   // The Bosch id registers name two families, bosch_identify.h. The board
   // can declare the family to settle it.
@@ -1430,7 +1459,8 @@ struct ScanReport {
   std::size_t found_count = 0;
   std::array<ScanStepResult, kScanRowCount> steps{};
   std::size_t step_count = 0;
-  // `now_ms` of a SEN6x warm-boot stop, see ScanWarmBoot.
+  // The I2cScanIo::millis reading taken right before a SEN6x warm-boot
+  // stop, see ScanWarmBoot.
   std::optional<std::uint32_t> sen6x_stopped_ms{};
 
   [[nodiscard]] constexpr std::span<const ScanFound>
@@ -1649,42 +1679,43 @@ from_bosch_variant(BoschVariant variant) noexcept {
   return {ScanFamily::Bme280, 0};
 }
 
-// An Ambiguous Bosch answer settled by the family the board declared, with
-// that family's own identify(), which reads only its own id register. The
-// family came from the board, so the part is marked declared and the step
-// keeps BoschIdentifyError::Ambiguous in its detail.
-[[nodiscard]] inline StepAnswer
-bosch_declared(const BoschIo &bosch, std::uint8_t address,
-               ScanFamily family) noexcept {
-  const auto make = [&](ScanFamily f, std::uint8_t variant,
-                        std::uint8_t chip_id) {
-    auto part = found(address, f, variant);
+// The part the declared Bosch family's own identify() names, reading only
+// that family's id registers. Empty when it names none.
+[[nodiscard]] inline std::optional<ScanFound>
+bosch_family_part(const BoschIo &bosch, std::uint8_t address,
+                  ScanFamily family) noexcept {
+  const auto make = [&](std::uint8_t variant, std::uint8_t chip_id) {
+    auto part = found(address, family, variant);
     part.id = chip_id;
-    part.declared = true;
-    auto answer = found_answer(part);
-    answer.detail = std::to_underlying(BoschIdentifyError::Ambiguous);
-    return answer;
+    return part;
   };
   switch (family) {
   case ScanFamily::Bme280:
     if (const auto id = Bme280::identify(bosch, address); id)
-      return make(family, std::to_underlying(id->variant), id->chip_id);
+      return make(std::to_underlying(id->variant), id->chip_id);
     break;
   case ScanFamily::Bme68x:
     if (const auto id = Bme68x::identify(bosch, address); id)
-      return make(family, std::to_underlying(id->variant), id->chip_id);
+      return make(std::to_underlying(id->variant), id->chip_id);
     break;
   case ScanFamily::Bmp3xx:
     if (const auto id = Bmp3xx::identify(bosch, address); id) {
-      auto answer = make(family, std::to_underlying(id->variant), id->chip_id);
-      answer.part->revision = id->rev_id;
-      return answer;
+      auto part = make(std::to_underlying(id->variant), id->chip_id);
+      part.revision = id->rev_id;
+      return part;
+    }
+    break;
+  case ScanFamily::Bmp5xx:
+    if (const auto id = Bmp5xx::identify(bosch, address); id) {
+      auto part = make(std::to_underlying(id->variant), id->chip_id);
+      part.revision = id->rev_id;
+      return part;
     }
     break;
   default:
     break;
   }
-  return failed(ScanOutcome::Ambiguous, BoschIdentifyError::Ambiguous);
+  return std::nullopt;
 }
 
 [[nodiscard]] inline StepAnswer run_bosch(const I2cScanIo &io,
@@ -1693,10 +1724,32 @@ bosch_declared(const BoschIo &bosch, std::uint8_t address,
   const auto result = identify_bosch(bosch, step.address);
   if (!result.identity) {
     const auto error = result.identity.error();
+    // The id registers name two families. A declared family settles it
+    // with its own identify(). The family came from the board, so the part
+    // is marked declared and the step keeps Ambiguous in its detail.
     if (error == BoschIdentifyError::Ambiguous) {
-      if (step.declared)
-        return bosch_declared(bosch, step.address, *step.declared);
+      if (step.declared) {
+        if (auto part =
+                bosch_family_part(bosch, step.address, *step.declared)) {
+          part->declared = true;
+          auto answer = found_answer(*part);
+          answer.detail = std::to_underlying(error);
+          return answer;
+        }
+      }
       return failed(ScanOutcome::Ambiguous, error);
+    }
+    // A read of the shared sequence failed, so it saw no id that names
+    // another family. A declared family still gets its own identify(),
+    // which needs only its own id registers. A BME280 with a good 0xD0 is
+    // found even when 0x00 does not read. The detail keeps ReadFailed.
+    if (error == BoschIdentifyError::ReadFailed && step.declared) {
+      if (const auto part =
+              bosch_family_part(bosch, step.address, *step.declared)) {
+        auto answer = found_answer(*part);
+        answer.detail = std::to_underlying(error);
+        return answer;
+      }
     }
     // The chip id named the family, and the member or revision is not one
     // the header knows. The family is reported with variant 0 and the
@@ -1733,13 +1786,15 @@ bosch_declared(const BoschIo &bosch, std::uint8_t address,
 // here does not prove the sensor absent (scd4x.h, sen6x.h). identify()
 // decides afterwards.
 inline void run_prepare(const I2cScanIo &io, const ScanStep &step,
-                        std::uint32_t now_ms, ScanReport &report) noexcept {
+                        ScanReport &report) noexcept {
   if (!step.prepare)
     return;
   if (step.probe == ScanProbe::Scd4x) {
     Scd4x scd4x(command_io<Scd4xIo>(io));
     static_cast<void>(scd4x.prepare_after_warm_boot(step.prepare_wake_up));
   } else if (step.probe == ScanProbe::Sen6x) {
+    // run_scan() refused a plan with this prepare and no clock.
+    const std::uint32_t now_ms = io.millis(io.context);
     Sen6x sen6x(command_io<Sen6xIo>(io));
     static_cast<void>(sen6x.stop_after_warm_reboot(now_ms));
     report.sen6x_stopped_ms = now_ms;
@@ -1998,6 +2053,59 @@ template <typename Error>
           .part = std::nullopt};
 }
 
+// Records whether any transaction of one step succeeded, so a helper that
+// failed after the part answered is not reported as an empty address.
+struct AnsweredIo {
+  const I2cScanIo *io = nullptr;
+  bool answered = false;
+};
+
+inline bool answered_write(void *context, std::uint8_t address,
+                           std::span<const std::uint8_t> data) noexcept {
+  auto &view = *static_cast<AnsweredIo *>(context);
+  const bool ok = view.io->write(view.io->context, address, data);
+  view.answered = view.answered || ok;
+  return ok;
+}
+inline bool answered_read(void *context, std::uint8_t address,
+                          std::span<std::uint8_t> data) noexcept {
+  auto &view = *static_cast<AnsweredIo *>(context);
+  const bool ok = view.io->read(view.io->context, address, data);
+  view.answered = view.answered || ok;
+  return ok;
+}
+inline bool answered_write_read(void *context, std::uint8_t address,
+                                std::span<const std::uint8_t> out,
+                                std::span<std::uint8_t> in) noexcept {
+  auto &view = *static_cast<AnsweredIo *>(context);
+  const bool ok = view.io->write_read(view.io->context, address, out, in);
+  view.answered = view.answered || ok;
+  return ok;
+}
+inline void answered_delay(void *context, std::uint32_t milliseconds) noexcept {
+  const auto &view = *static_cast<const AnsweredIo *>(context);
+  view.io->delay_ms(view.io->context, milliseconds);
+}
+
+// One step through AnsweredIo. A helper that reports no answer after a
+// transaction of the step succeeded is Unrecognized, with its error kept
+// in the detail. NoAnswer stays for a step where nothing succeeded.
+[[nodiscard]] inline StepAnswer run_step(const I2cScanIo &io,
+                                         const ScanStep &step) noexcept {
+  AnsweredIo view{.io = &io, .answered = false};
+  const I2cScanIo tracked{.context = &view,
+                          .write = answered_write,
+                          .read = answered_read,
+                          .write_read = answered_write_read,
+                          .delay_ms = answered_delay,
+                          .probe = nullptr,
+                          .millis = nullptr};
+  auto answer = run_probe(tracked, step);
+  if (answer.outcome == ScanOutcome::NoAnswer && view.answered)
+    answer.outcome = ScanOutcome::Unrecognized;
+  return answer;
+}
+
 // Holds the board's declaration against what the device said.
 [[nodiscard]] constexpr StepAnswer settle_declared(StepAnswer answer,
                                                    const ScanStep &step) noexcept {
@@ -2025,18 +2133,20 @@ template <typename Error>
 // warm-boot prepares the plan asks for, then the presence probe when `io`
 // has one, then each step until one finds a part. A declared MAX17048 or
 // AHT that answers its confirm read is Confirmed and takes the declared
-// member. `now_ms` is a monotonic millisecond clock,
-// used only for a SEN6x warm-boot stop. On a 64-bit host the report takes
+// member. A plan that stops a SEN6x after a warm boot needs
+// I2cScanIo::millis. On a 64-bit host the report takes
 // 1960 bytes and the plan 608, so a board may keep both static rather
 // than on a small task stack.
 [[nodiscard]] inline std::expected<ScanReport, ScanRunError>
-run_scan(const ScanPlan &plan, const I2cScanIo &io,
-         std::uint32_t now_ms = 0) noexcept {
+run_scan(const ScanPlan &plan, const I2cScanIo &io) noexcept {
   if (io.write == nullptr || io.read == nullptr || io.write_read == nullptr ||
       io.delay_ms == nullptr)
     return std::unexpected(ScanRunError::IoUnset);
-  ScanReport report;
   const auto steps = plan.step_list();
+  for (const auto &step : steps)
+    if (step.prepare && step.probe == ScanProbe::Sen6x && io.millis == nullptr)
+      return std::unexpected(ScanRunError::ClockUnset);
+  ScanReport report;
   std::size_t begin = 0;
   while (begin < steps.size()) {
     const std::uint8_t address = steps[begin].address;
@@ -2047,7 +2157,7 @@ run_scan(const ScanPlan &plan, const I2cScanIo &io,
     // Prepares first, because a sensor still measuring or asleep from an
     // earlier boot may NACK the presence probe and identify() until then.
     for (std::size_t i = begin; i < end; ++i)
-      scan_detail::run_prepare(io, steps[i], now_ms, report);
+      scan_detail::run_prepare(io, steps[i], report);
     std::optional<bool> present;
     if (io.probe != nullptr)
       present = io.probe(io.context, address);
@@ -2068,7 +2178,7 @@ run_scan(const ScanPlan &plan, const I2cScanIo &io,
         report.steps[report.step_count++] = result;
         continue;
       }
-      auto answer = scan_detail::run_probe(io, step);
+      auto answer = scan_detail::run_step(io, step);
       if (answer.part && step.declared &&
           answer.outcome == ScanOutcome::Confirmed) {
         // A confirm read does not name the member, so it is the board's.
