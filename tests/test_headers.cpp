@@ -5,11 +5,15 @@
 #include "embedded_sensor_codecs/ens160.h"
 #include "embedded_sensor_codecs/ltr553.h"
 #include "embedded_sensor_codecs/max17048.h"
+#include "embedded_sensor_codecs/mhz19.h"
 #include "embedded_sensor_codecs/module.h"
 #include "embedded_sensor_codecs/pms_frame.h"
 #include "embedded_sensor_codecs/pms_status.h"
+#include "embedded_sensor_codecs/scd30.h"
+#include "embedded_sensor_codecs/scd4x.h"
 #include "embedded_sensor_codecs/sen5x.h"
 #include "embedded_sensor_codecs/sen6x.h"
+#include "embedded_sensor_codecs/senseair_s8.h"
 #include "embedded_sensor_codecs/sensirion_0x69.h"
 #include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/sfa30.h"
@@ -49,10 +53,20 @@ static_assert(*codecs::Sfa30::decode_values({5, 100, 200}).hcho_ppb == 1.0f);
 static_assert(*codecs::Ens160::decode_values(std::array<std::uint8_t, 6>{
                    0x00, 0x01, 0x00, 0x00, 0x90, 0x01})
                    .eco2_ppm == 400);
+static_assert(*codecs::Scd4x::decode_measurement({500, 0, 0}).co2_ppm == 500);
+static_assert(*codecs::Scd30::decode_measurement({0x43C8, 0, 0, 0, 0, 0})
+                   .co2_ppm == 400.0f);
+static_assert(codecs::Mhz19::decode_reading(codecs::Mhz19::encode_read_co2())
+                  .co2_ppm.has_value());
+static_assert(codecs::SenseairS8::encode_read_co2().has_value());
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
   codecs::Sfa30UartParser shdlc;
+  codecs::SenseairS8Parser s8;
+  codecs::Mhz19Parser mhz19;
+  if (s8.push(0xFE).has_value() || mhz19.push(0xFF).has_value())
+    return 1;
   return parser.push(0x42).has_value() || shdlc.push(0x7E).has_value() ? 1
                                                                        : 0;
 }
