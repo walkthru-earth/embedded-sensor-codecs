@@ -140,14 +140,16 @@ struct Sen6xStatus {
   static constexpr std::uint32_t kSen63cErrors =
       kCo2Error1 | kPmError | kRhtError | kFanError;
 
-  constexpr bool fan_speed_warning() const {
+  constexpr bool fan_speed_warning() const noexcept {
     return (raw & kFanSpeedWarning) != 0;
   }
-  constexpr bool co2_error() const { return (raw & kCo2Error1) != 0; }
-  constexpr bool pm_error() const { return (raw & kPmError) != 0; }
-  constexpr bool rht_error() const { return (raw & kRhtError) != 0; }
-  constexpr bool fan_error() const { return (raw & kFanError) != 0; }
-  constexpr bool sen63c_error() const { return (raw & kSen63cErrors) != 0; }
+  constexpr bool co2_error() const noexcept { return (raw & kCo2Error1) != 0; }
+  constexpr bool pm_error() const noexcept { return (raw & kPmError) != 0; }
+  constexpr bool rht_error() const noexcept { return (raw & kRhtError) != 0; }
+  constexpr bool fan_error() const noexcept { return (raw & kFanError) != 0; }
+  constexpr bool sen63c_error() const noexcept {
+    return (raw & kSen63cErrors) != 0;
+  }
 };
 
 // Set Temperature Offset Parameters, 0x60B2, datasheet 4.8.14 table 41. The
@@ -171,8 +173,10 @@ struct Sen6xVersion {
 struct Sen6xText {
   std::array<char, 33> chars{};
   std::size_t size = 0;
-  constexpr std::string_view view() const { return {chars.data(), size}; }
-  constexpr const char *c_str() const { return chars.data(); }
+  constexpr std::string_view view() const noexcept {
+    return {chars.data(), size};
+  }
+  constexpr const char *c_str() const noexcept { return chars.data(); }
 };
 
 class Sen6x {
@@ -219,12 +223,12 @@ public:
   static constexpr std::uint16_t kUnknownU16 = 0xFFFF;
   static constexpr std::uint16_t kUnknownI16 = 0x7FFF;
 
-  explicit constexpr Sen6x(const Sen6xIo &io) : io_(io) {}
+  explicit constexpr Sen6x(const Sen6xIo &io) noexcept : io_(io) {}
 
   // Milliseconds left in the CO2 conditioning window of the last start
   // attempt that reached the bus, 0 outside it or before any start.
   [[nodiscard]] constexpr std::uint32_t
-  conditioning_left_ms(std::uint32_t now_ms) const {
+  conditioning_left_ms(std::uint32_t now_ms) const noexcept {
     if (!last_start_ms_.has_value() || restart_allowed(*last_start_ms_, now_ms))
       return 0;
     return kCo2ConditioningMs - (now_ms - *last_start_ms_);
@@ -236,7 +240,7 @@ public:
   // error. Every attempt that reaches the bus opens a new window, even a
   // failed one, since the sensor may have taken the command.
   [[nodiscard]] std::expected<void, Sen6xError>
-  start_continuous_measurement(std::uint32_t now_ms) {
+  start_continuous_measurement(std::uint32_t now_ms) noexcept {
     if (!io_ready())
       return std::unexpected(Sen6xError::IoUnset);
     if (conditioning_left_ms(now_ms) != 0)
@@ -246,20 +250,21 @@ public:
   }
 
   // Stops measurement and waits the 1400 ms a new start needs.
-  [[nodiscard]] std::expected<void, Sen6xError> stop_measurement() {
+  [[nodiscard]] std::expected<void, Sen6xError> stop_measurement() noexcept {
     return send(kStopMeasurement);
   }
 
   // True when new measured values are ready. False when none are, or when no
   // measurement runs. Reading the values clears the flag.
-  [[nodiscard]] std::expected<bool, Sen6xError> data_ready() {
+  [[nodiscard]] std::expected<bool, Sen6xError> data_ready() noexcept {
     const auto words = read_words<1>(kGetDataReady);
     if (!words)
       return std::unexpected(words.error());
     return ((*words)[0] & 0x00FFu) != 0;
   }
 
-  [[nodiscard]] std::expected<Sen63cValues, Sen6xError> read_sen63c_values() {
+  [[nodiscard]] std::expected<Sen63cValues, Sen6xError>
+  read_sen63c_values() noexcept {
     const auto words = read_words<7>(kReadMeasuredValuesSen63c);
     if (!words)
       return std::unexpected(words.error());
@@ -267,35 +272,36 @@ public:
   }
 
   [[nodiscard]] std::expected<Sen6xNumberConcentrations, Sen6xError>
-  read_number_concentrations() {
+  read_number_concentrations() noexcept {
     const auto words = read_words<5>(kReadNumberConcentrations);
     if (!words)
       return std::unexpected(words.error());
     return decode_number_concentrations(*words);
   }
 
-  [[nodiscard]] std::expected<Sen6xStatus, Sen6xError> read_device_status() {
+  [[nodiscard]] std::expected<Sen6xStatus, Sen6xError>
+  read_device_status() noexcept {
     return read_status(kReadDeviceStatus);
   }
 
   // Returns the status as it was before clearing every flag.
   [[nodiscard]] std::expected<Sen6xStatus, Sen6xError>
-  read_and_clear_device_status() {
+  read_and_clear_device_status() noexcept {
     return read_status(kReadAndClearDeviceStatus);
   }
 
-  [[nodiscard]] std::expected<Sen6xText, Sen6xError> product_name() {
+  [[nodiscard]] std::expected<Sen6xText, Sen6xError> product_name() noexcept {
     return read_text(kGetProductName);
   }
   // SEN63C answers "0x00085700", datasheet table 43.
-  [[nodiscard]] std::expected<Sen6xText, Sen6xError> product_type() {
+  [[nodiscard]] std::expected<Sen6xText, Sen6xError> product_type() noexcept {
     return read_text(kGetProductType);
   }
-  [[nodiscard]] std::expected<Sen6xText, Sen6xError> serial_number() {
+  [[nodiscard]] std::expected<Sen6xText, Sen6xError> serial_number() noexcept {
     return read_text(kGetSerialNumber);
   }
 
-  [[nodiscard]] std::expected<Sen6xVersion, Sen6xError> version() {
+  [[nodiscard]] std::expected<Sen6xVersion, Sen6xError> version() noexcept {
     const auto words = read_words<1>(kGetVersion);
     if (!words)
       return std::unexpected(words.error());
@@ -304,19 +310,19 @@ public:
   }
 
   // Same effect as a power cycle. Idle mode only, waits 1200 ms.
-  [[nodiscard]] std::expected<void, Sen6xError> device_reset() {
+  [[nodiscard]] std::expected<void, Sen6xError> device_reset() noexcept {
     return send(kDeviceReset);
   }
 
   // Idle mode only. The caller waits kFanCleaningMs before the next start.
-  [[nodiscard]] std::expected<void, Sen6xError> start_fan_cleaning() {
+  [[nodiscard]] std::expected<void, Sen6xError> start_fan_cleaning() noexcept {
     return send(kStartFanCleaning);
   }
 
   // Any mode, datasheet 4.8.14. A slot above 4 is refused with no bus
   // traffic, the sensor would ignore it.
   [[nodiscard]] std::expected<void, Sen6xError>
-  set_temperature_offset(const Sen6xTemperatureOffset &offset) {
+  set_temperature_offset(const Sen6xTemperatureOffset &offset) noexcept {
     if (offset.slot >= kTemperatureOffsetSlots)
       return std::unexpected(Sen6xError::OutOfRange);
     return send_words(kSetTemperatureOffset,
@@ -332,7 +338,7 @@ public:
   // is refused with no bus traffic, datasheet 4.8.1. `now_ms` is the clock
   // start_continuous_measurement() takes.
   [[nodiscard]] std::expected<void, Sen6xError>
-  set_co2_auto_calibration(bool enabled, std::uint32_t now_ms) {
+  set_co2_auto_calibration(bool enabled, std::uint32_t now_ms) noexcept {
     if (!io_ready())
       return std::unexpected(Sen6xError::IoUnset);
     if (conditioning_left_ms(now_ms) != 0)
@@ -345,7 +351,7 @@ public:
   // Altitude in metres for the CO2 pressure compensation, 0 to 3000. Idle
   // mode only and volatile, a reset puts back 0, datasheet 4.8.39.
   [[nodiscard]] std::expected<void, Sen6xError>
-  set_sensor_altitude(std::uint16_t metres) {
+  set_sensor_altitude(std::uint16_t metres) noexcept {
     if (metres > kMaxAltitudeM)
       return std::unexpected(Sen6xError::OutOfRange);
     return send_words(kSetSensorAltitude, std::array<std::uint16_t, 1>{metres});
@@ -356,7 +362,7 @@ public:
   template <std::size_t N>
   [[nodiscard]] static constexpr std::array<std::uint8_t, 2 + N * 3>
   encode_write(std::uint16_t command,
-               const std::array<std::uint16_t, N> &words) {
+               const std::array<std::uint16_t, N> &words) noexcept {
     std::array<std::uint8_t, 2 + N * 3> bytes{};
     bytes[0] = static_cast<std::uint8_t>(command >> 8);
     bytes[1] = static_cast<std::uint8_t>(command & 0xFFu);
@@ -372,14 +378,14 @@ public:
   }
 
   // Unsigned subtraction keeps this right across one clock wrap.
-  [[nodiscard]] static constexpr bool restart_allowed(std::uint32_t start_ms,
-                                                      std::uint32_t now_ms) {
+  [[nodiscard]] static constexpr bool
+  restart_allowed(std::uint32_t start_ms, std::uint32_t now_ms) noexcept {
     return now_ms - start_ms >= kCo2ConditioningMs;
   }
 
   // One received word, its MSB, LSB and CRC.
   [[nodiscard]] static constexpr std::expected<std::uint16_t, Sen6xError>
-  decode_word(std::span<const std::uint8_t, 3> bytes) {
+  decode_word(std::span<const std::uint8_t, 3> bytes) noexcept {
     const std::array<std::uint8_t, 2> data{bytes[0], bytes[1]};
     if (sen6x_crc8(data) != bytes[2])
       return std::unexpected(Sen6xError::Crc);
@@ -389,7 +395,7 @@ public:
   template <std::size_t N>
   [[nodiscard]] static constexpr std::expected<std::array<std::uint16_t, N>,
                                                Sen6xError>
-  decode_words(std::span<const std::uint8_t, N * 3> bytes) {
+  decode_words(std::span<const std::uint8_t, N * 3> bytes) noexcept {
     std::array<std::uint16_t, N> words{};
     for (std::size_t i = 0; i < N; ++i) {
       const auto word = decode_word(
@@ -402,7 +408,7 @@ public:
   }
 
   [[nodiscard]] static constexpr Sen63cValues
-  decode_sen63c(const std::array<std::uint16_t, 7> &words) {
+  decode_sen63c(const std::array<std::uint16_t, 7> &words) noexcept {
     return Sen63cValues{
         .raw = words,
         .pm1_ug_m3 = pm_mass(words[0]),
@@ -419,7 +425,8 @@ public:
   }
 
   [[nodiscard]] static constexpr Sen6xNumberConcentrations
-  decode_number_concentrations(const std::array<std::uint16_t, 5> &words) {
+  decode_number_concentrations(
+      const std::array<std::uint16_t, 5> &words) noexcept {
     return Sen6xNumberConcentrations{
         .raw = words,
         .pm0p5_per_cm3 = pm_mass(words[0]),
@@ -433,7 +440,7 @@ public:
   // 16 words carry 32 characters, two per word, MSB first. The string ends
   // at the first NUL or after 32 characters.
   [[nodiscard]] static constexpr std::expected<Sen6xText, Sen6xError>
-  decode_text(const std::array<std::uint16_t, 16> &words) {
+  decode_text(const std::array<std::uint16_t, 16> &words) noexcept {
     Sen6xText text;
     for (const std::uint16_t word : words) {
       for (const auto byte : {static_cast<std::uint8_t>(word >> 8),
@@ -450,26 +457,26 @@ public:
 
 private:
   // Value / 10 for the uint16 PM and number concentration words.
-  static constexpr std::optional<float> pm_mass(std::uint16_t word) {
+  static constexpr std::optional<float> pm_mass(std::uint16_t word) noexcept {
     if (word == kUnknownU16)
       return std::nullopt;
     return static_cast<float>(word) / 10.0f;
   }
 
   static constexpr std::optional<float> scaled_i16(std::uint16_t word,
-                                                   float scale) {
+                                                   float scale) noexcept {
     if (word == kUnknownI16)
       return std::nullopt;
     return static_cast<float>(std::bit_cast<std::int16_t>(word)) / scale;
   }
 
-  constexpr bool io_ready() const {
+  constexpr bool io_ready() const noexcept {
     return io_.write != nullptr && io_.read != nullptr &&
            io_.delay_ms != nullptr;
   }
 
   // Writes the command and waits its execution time.
-  std::expected<void, Sen6xError> send(Sen6xCommand command) {
+  std::expected<void, Sen6xError> send(Sen6xCommand command) noexcept {
     if (!io_ready())
       return std::unexpected(Sen6xError::IoUnset);
     const std::array<std::uint8_t, 2> bytes{
@@ -484,7 +491,8 @@ private:
   // Writes the command with N data words and waits its execution time.
   template <std::size_t N>
   std::expected<void, Sen6xError>
-  send_words(Sen6xCommand command, const std::array<std::uint16_t, N> &words) {
+  send_words(Sen6xCommand command,
+             const std::array<std::uint16_t, N> &words) noexcept {
     if (!io_ready())
       return std::unexpected(Sen6xError::IoUnset);
     const auto bytes = encode_write(command.id, words);
@@ -497,7 +505,7 @@ private:
   // Writes the command, waits its execution time, reads N words.
   template <std::size_t N>
   std::expected<std::array<std::uint16_t, N>, Sen6xError>
-  read_words(Sen6xCommand command) {
+  read_words(Sen6xCommand command) noexcept {
     if (const auto sent = send(command); !sent)
       return std::unexpected(sent.error());
     std::array<std::uint8_t, N * 3> bytes{};
@@ -506,7 +514,8 @@ private:
     return decode_words<N>(std::span<const std::uint8_t, N * 3>(bytes));
   }
 
-  std::expected<Sen6xStatus, Sen6xError> read_status(Sen6xCommand command) {
+  std::expected<Sen6xStatus, Sen6xError>
+  read_status(Sen6xCommand command) noexcept {
     const auto words = read_words<2>(command);
     if (!words)
       return std::unexpected(words.error());
@@ -514,7 +523,8 @@ private:
                               (*words)[1]};
   }
 
-  std::expected<Sen6xText, Sen6xError> read_text(Sen6xCommand command) {
+  std::expected<Sen6xText, Sen6xError>
+  read_text(Sen6xCommand command) noexcept {
     const auto words = read_words<16>(command);
     if (!words)
       return std::unexpected(words.error());

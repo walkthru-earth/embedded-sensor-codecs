@@ -4,7 +4,7 @@
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://isocpp.org/)
 [![ESP-IDF](https://img.shields.io/badge/ESP--IDF-6.1.1%20on%20ESP32--S3-red.svg)](https://docs.espressif.com/projects/esp-idf/)
 
-Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x I2C words, drive the LTR-553 light sensor and the MAX17048 fuel gauge over callbacks you pass in, and map OpenSensor sensor module columns at build time. Every fallible call returns `std::expected`. Nothing throws, allocates or owns a bus.
+Bus agnostic C++23 sensor codecs for ESP-IDF and host builds. They parse Plantower PMS frames, frame and check Sensirion SEN6x I2C words, drive the LTR-553 light sensor and the MAX17048 fuel gauge over callbacks you pass in, and map OpenSensor sensor module columns at build time. Setup and command calls that can fail return `std::expected`. The LTR-553 and MAX17048 `read()` calls return a reading with validity flags, and the PMS parser returns `std::optional`. Nothing throws, allocates or owns a bus.
 
 Built and maintained by **[Walkthru.Earth](https://walkthru.earth)** for the [OpenSensor](https://github.com/walkthru-earth/opensensor-space-firmware) environmental sensors, where this code ran first.
 

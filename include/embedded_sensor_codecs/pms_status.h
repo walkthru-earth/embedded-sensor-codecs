@@ -13,7 +13,7 @@
 
 namespace embedded_sensor_codecs::plantower {
 
-enum class Reading : std::int32_t {
+enum class [[nodiscard]] Reading : std::int32_t {
   Missing = 0,
   Warming = 1,
   Stale = 2,

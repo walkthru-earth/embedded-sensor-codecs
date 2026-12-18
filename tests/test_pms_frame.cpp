@@ -127,10 +127,49 @@ void resynchronize() {
   CHECK(frames == 2);
   CHECK(noisy.checksum_failures() == 0 && noisy.length_failures() == 0);
 }
+
+// The fourth byte check in push(). A fresh header with a wrong length is
+// refused there as a length failure, not later as a checksum failure.
+void bad_length_on_fresh_header() {
+  const auto bytes = frame(251, 634);
+  plantower::Frame result{};
+  plantower::Parser parser{plantower::Model::Pms5003t};
+  std::vector<std::uint8_t> stream{0x42, 0x4d, 0x00, 0x04};
+  stream.insert(stream.end(), bytes.begin(), bytes.end());
+  int frames = 0;
+  for (std::uint8_t byte : stream)
+    frames += push(parser, byte, result) ? 1 : 0;
+  CHECK(frames == 1);
+  CHECK(parser.length_failures() == 1);
+  CHECK(parser.checksum_failures() == 0);
+  CHECK(result.temperature_deci_c == 251);
+}
+
+// The resync loop from firmware #178. After a cut frame, two bad headers in a
+// row are each refused for their length, so the loop must keep moving past
+// every wrong length word, not stop after one.
+void two_bad_headers_after_cut_frame() {
+  const auto bytes = frame(251, 634);
+  plantower::Frame result{};
+  plantower::Parser parser{plantower::Model::Pms5003t};
+  std::vector<std::uint8_t> stream(bytes.begin(), bytes.begin() + 14);
+  for (std::uint8_t byte : {0x42, 0x4d, 0x00, 0x04, 0x42, 0x4d, 0x00, 0x05})
+    stream.push_back(byte);
+  stream.insert(stream.end(), bytes.begin(), bytes.end());
+  int frames = 0;
+  for (std::uint8_t byte : stream)
+    frames += push(parser, byte, result) ? 1 : 0;
+  CHECK(frames == 1);
+  CHECK(parser.length_failures() == 2);
+  CHECK(parser.checksum_failures() == 1);
+  CHECK(result.temperature_deci_c == 251);
+}
 } // namespace
 
 int main() {
   models();
   resynchronize();
+  bad_length_on_fresh_header();
+  two_bad_headers_after_cut_frame();
   return 0;
 }
