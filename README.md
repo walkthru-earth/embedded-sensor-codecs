@@ -34,8 +34,10 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `pms_frame.h` | Plantower PMSA003, PMS5003T | Streaming parser for the 32-byte UART frame, with length and checksum counters. The caller names the model, so PMS5003T temperature and humidity never read as particle counts |
 | `pms_status.h` | Plantower | Row status from a sighting (missing, warming, stale, sensor error, valid), frame age and the rewake after a silence. All numbers are arguments |
 | `sen6x.h` | Sensirion SEN6x, SEN63C decode | I2C framing with CRC-8, SEN63C measured values, number concentrations, device status, identity text, version, reset, fan cleaning, temperature offset, altitude, CO2 self calibration, and the 24 s CO2 conditioning window |
-| `sps30.h` | Sensirion SPS30 | I2C driver for every command of datasheet table 8 with its execution time, measured values in the IEEE754 float format with a non-finite value left empty, device status bits, auto cleaning interval, identity text, sleep and the two-write wake-up |
-| `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h` and `sps30.h` |
+| `sps30.h` | Sensirion SPS30 | I2C driver for every command of datasheet table 8 with its execution time, measured values in the IEEE754 float format with a non-finite value left empty, device status bits, auto cleaning interval, identity text, sleep and the two-write wake-up. `identify()` checks the product type and reads serial and version, `Sps30Variant` and `sps30_capabilities()` describe the one member |
+| `sen5x.h` | Sensirion SEN50, SEN54, SEN55 | I2C driver for the SEN5x family. `identify()` names the member from its published product name, or reports the family with no member for an unpublished one. One descriptor per member gates every command, and a command the member does not list returns `NotSupported` with no bus traffic. Measured values (PM, RH, T, VOC and NOx index) with the members' unmeasured fields left empty, number concentrations and typical particle size (0x0413), raw RH, T, VOC and NOx signals (0x03D2), device status bits, start, RHT and gas only start, stop, data ready, fan cleaning, auto cleaning interval and reset. `sen5x_capabilities()` says which quantities each member fills |
+| `sensirion_0x69.h` | SPS30 or SEN5x at 0x69 | `identify_sensirion_0x69()` tells which of the two answers at their shared address, in at most two read-only command and read pairs, and never guesses. A board that knows its sensor asks that family first |
+| `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h`, `sps30.h` and `sen5x.h` |
 | `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
@@ -162,6 +164,35 @@ void sample_particles() {
 }
 ```
 
+### An SPS30 or a SEN5x at 0x69
+
+The SPS30 and every SEN5x member use I2C address 0x69, so a bus holds one of them. `identify_sensirion_0x69()` reads the SEN5x product name (0xD014) and the SPS30 product type (0xD002), stopping at the first that matches. It accepts a family only on a reply with good CRCs and a product string of that family. A SEN5x name of the published "SEN5x" form that no source lists gives the family with no member, and the driver then sends only the commands every member has.
+
+No command that both datasheets define tells the two apart, and neither datasheet says how a sensor reacts to the other's command. So when the sensor present is not the one asked first, it gets one command its datasheet does not list. The helper does not depend on how it reacts. Pass `first` when the board knows which family it carries, and then only commands that sensor lists go on the bus. The default asks the SEN5x first.
+
+The command bytes 0xD0 0x14 and 0xD0 0x02 would look like a register write to a register device at 0x69, such as a BMI270 IMU with SDO high. Call the helper only on a bus where nothing else can sit at 0x69.
+
+```cpp
+#include <embedded_sensor_codecs/sensirion_0x69.h>
+
+const esc::Sen5xIo io{.context = my_bus, .write = sen_write, .read = sen_read, .delay_ms = sen_delay};
+const auto answer = esc::identify_sensirion_0x69(io, esc::Sensirion0x69Family::Sen5x);
+if (!answer) {
+  std::printf("0x69 %s\n", esc::sensirion_0x69_error_name(answer.error()));
+} else if (answer->family == esc::Sensirion0x69Family::Sen5x) {
+  // An empty member is a SEN5x no source names, it gets PM only.
+  esc::Sen5x sen5x{io, answer->sen5x};
+  // Start, then every second. Fields the member does not measure stay empty.
+  if (const auto values = sen5x.read_measured_values()) {
+    const float voc = values->voc_index.value_or(NAN); // empty on a SEN50
+  }
+} else {
+  esc::Sps30 sps30{esc::to_sps30_io(io)};
+}
+```
+
+`Sen5x::identify()` and `Sps30::identify()` also read the serial number and firmware version. The variant numbers (`Sen5xVariant` SEN50 1, SEN54 2, SEN55 3, `Sps30Variant` SPS30 1) never change, and 0 is never used.
+
 `wake_up()` sends the wake-up command twice in a row, the sequence the datasheet allows when the bus driver cannot send a bare start and stop. The first write may NACK while the interface is still off, and only the second must be acknowledged.
 
 ### Module columns
@@ -197,12 +228,14 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | Enum | Values |
 | :--- | :--- |
 | `Sen6xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `RestartTooSoon`, `OutOfRange`, `ConditioningWindow` |
-| `Sps30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText` |
+| `Sps30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct` |
+| `Sen5xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct`, `NotSupported` |
+| `Sensirion0x69Error` | `IoUnset`, `NoAnswer`, `Unrecognized` |
 | `Ltr553Error` | `IoUnset`, `IdReadFailed`, `WrongId`, `WriteFailed` |
 | `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
-`sen6x_error_name`, `sps30_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
 
 ## Migrating from the OpenSensor firmware headers
 
@@ -239,7 +272,7 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result and a CRC word of the wrong size, and check the diagnostic names the reason.
+The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity, a CRC word of the wrong size and a string reply over 16 words, and check the diagnostic names the reason.
 
 ## License and attribution
 

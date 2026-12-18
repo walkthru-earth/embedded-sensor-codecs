@@ -56,6 +56,9 @@ enum class [[nodiscard]] Sps30Error : std::uint8_t {
   ReadNack = 3,  // the response read failed or came back short
   Crc = 4,       // a received word failed its CRC-8
   BadText = 5,   // a string reply holds a byte outside printable ASCII
+  // The product type read cleanly but is not "00080000". identify() never
+  // guesses.
+  UnknownProduct = 6,
 };
 
 [[nodiscard]] constexpr const char *
@@ -71,8 +74,44 @@ sps30_error_name(Sps30Error error) noexcept {
     return "crc";
   case Sps30Error::BadText:
     return "bad-text";
+  case Sps30Error::UnknownProduct:
+    return "unknown-product";
   }
   return "unknown";
+}
+
+// The SPS30 has one member. The number is stored by consumers and never
+// changes. 0 is never used, the firmware keeps it for unknown.
+enum class Sps30Variant : std::uint8_t {
+  Sps30 = 1,
+};
+
+[[nodiscard]] constexpr std::string_view
+sps30_variant_name(Sps30Variant variant) noexcept {
+  switch (variant) {
+  case Sps30Variant::Sps30:
+    return "SPS30";
+  }
+  return "unknown";
+}
+
+// Which quantities the variant fills, datasheet 4.3. Every field of
+// Sps30Values in the float format.
+struct Sps30Capabilities {
+  bool pm_mass = false;   // PM1, PM2.5, PM4, PM10 in ug/m3
+  bool pm_number = false; // PM0.5 to PM10 in #/cm3
+  bool typical_particle_size = false;
+
+  constexpr bool operator==(const Sps30Capabilities &) const = default;
+};
+
+[[nodiscard]] constexpr Sps30Capabilities
+sps30_capabilities(Sps30Variant variant) noexcept {
+  switch (variant) {
+  case Sps30Variant::Sps30:
+    return {.pm_mass = true, .pm_number = true, .typical_particle_size = true};
+  }
+  return {};
 }
 
 // One pointer address and its execution time from datasheet table 8, in
@@ -152,10 +191,19 @@ struct Sps30Text {
   }
 };
 
+// What identify() learns.
+struct Sps30Identity {
+  Sps30Variant variant = Sps30Variant::Sps30;
+  Sps30Text serial;
+  Sps30Version version;
+};
+
 class Sps30 {
 public:
   // Datasheet 6.
   static constexpr std::uint8_t kAddress = 0x69;
+  static constexpr std::array<std::uint8_t, 1> kAddresses{kAddress};
+  static constexpr std::array<Sps30Variant, 1> kVariants{Sps30Variant::Sps30};
   static constexpr std::uint32_t kMaxI2cHz = 100000;
 
   // Datasheet 4.1, 5.3.3 and 6.3.4. A new reading every second while
@@ -208,6 +256,41 @@ public:
   static constexpr Sps30Command kDeviceReset{0xD304, 100};
 
   explicit constexpr Sps30(const Sps30Io &io) noexcept : io_(io) {}
+
+  // Reads only, three transactions, no configuration touched. Product type
+  // (0xD002) must be "00080000", the identifier datasheet 6.3.9 recommends.
+  // Then the serial number (0xD033) and the firmware version (0xD100). Any
+  // other clean product type is UnknownProduct, and nothing more is read.
+  //
+  // Sleep turns the SPS30 I2C interface off, datasheet 6.3.5, so a sleeping
+  // SPS30 fails identify(), most likely with WriteNack. identify() does not
+  // wake it, call wake_up() first if your firmware put it to sleep.
+  //
+  // The SEN5x shares address 0x69. 0xD002 is not in the SEN5x datasheet
+  // table 12, and neither datasheet says how a sensor reacts to a command
+  // id it does not know. A SEN5x may NACK it or answer with other data,
+  // never "00080000" as far as its datasheet tells. 0xD033 and 0xD100 exist
+  // on both. A register device at 0x69, such as a BMI270 with SDO high
+  // (BMI270 datasheet 1.6, 6.5), would take the 0xD0 byte as a register
+  // address and the next byte as data to write there. Its register map ends
+  // at 0x7E and it does not say what that write does. Run identify() only on
+  // a bus where nothing but an SPS30 or a SEN5x sits at 0x69.
+  [[nodiscard]] std::expected<Sps30Identity, Sps30Error> identify() noexcept {
+    const auto type = product_type();
+    if (!type)
+      return std::unexpected(type.error());
+    if (type->view() != kProductType)
+      return std::unexpected(Sps30Error::UnknownProduct);
+    const auto serial = serial_number();
+    if (!serial)
+      return std::unexpected(serial.error());
+    const auto firmware = version();
+    if (!firmware)
+      return std::unexpected(firmware.error());
+    return Sps30Identity{.variant = Sps30Variant::Sps30,
+                         .serial = *serial,
+                         .version = *firmware};
+  }
 
   // Idle mode only, firmware 1.0. Starts measurement with the float output
   // format. The first reading follows about kMeasurementIntervalMs later.

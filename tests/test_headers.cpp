@@ -7,7 +7,9 @@
 #include "embedded_sensor_codecs/module.h"
 #include "embedded_sensor_codecs/pms_frame.h"
 #include "embedded_sensor_codecs/pms_status.h"
+#include "embedded_sensor_codecs/sen5x.h"
 #include "embedded_sensor_codecs/sen6x.h"
+#include "embedded_sensor_codecs/sensirion_0x69.h"
 #include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/sps30.h"
 #include "embedded_sensor_codecs/version.h"
@@ -27,6 +29,10 @@ static_assert(codecs::sensirion_crc8(std::array<std::uint8_t, 2>{0xBE, 0xEF}) ==
               0x92);
 static_assert(*codecs::Sps30::decode_measured_values({0x3F80, 0})
                    .pm1_ug_m3 == 1.0f);
+static_assert(*codecs::Sen5x::decode_measured_values(
+                   {10, 0, 0, 0, 0, 0, 0, 0}, codecs::Sen5xVariant::Sen55)
+                   .pm1_ug_m3 == 1.0f);
+static_assert(codecs::classify_sps30_product_type("00080000").has_value());
 static_assert(codecs::plantower::classify({.present = true}, 0) ==
               codecs::plantower::Reading::Valid);
 
