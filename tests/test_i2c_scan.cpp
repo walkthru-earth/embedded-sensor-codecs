@@ -1,0 +1,1253 @@
+// Tests for the I2C scan planner, i2c_scan.h. Plans are checked at build
+// time with static_assert. Runs go through a fake bus that holds one model
+// per address. Each sensor model answers the commands its family header
+// documents. Each hazard model records a violation when a transaction would
+// change or harm the real part, so the default rules can be shown to keep
+// every such transaction off the bus.
+
+#include "embedded_sensor_codecs/i2c_scan.h"
+#include "embedded_sensor_codecs/sensirion_crc.h"
+
+#include "check.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+namespace codecs = embedded_sensor_codecs;
+using codecs::ScanBoard;
+using codecs::ScanDeclared;
+using codecs::ScanFamily;
+using codecs::ScanHazard;
+using codecs::ScanOutcome;
+using codecs::ScanProbe;
+using codecs::ScanSkipReason;
+using Bytes = std::vector<std::uint8_t>;
+
+// ---------------------------------------------------------------- plans
+
+constexpr bool step_is(const codecs::ScanPlan &plan, std::size_t index,
+                       std::uint8_t address, ScanProbe probe) {
+  return index < plan.step_count && plan.steps[index].address == address &&
+         plan.steps[index].probe == probe;
+}
+
+constexpr bool skipped(const codecs::ScanPlan &plan, std::uint8_t address,
+                       ScanFamily family, ScanSkipReason reason) {
+  const auto skip = plan.skip_of(address, family);
+  return skip && skip->reason == reason;
+}
+
+constexpr bool skipped_for(const codecs::ScanPlan &plan, std::uint8_t address,
+                           ScanFamily family, ScanHazard hazard) {
+  const auto skip = plan.skip_of(address, family);
+  return skip && skip->reason == ScanSkipReason::HazardPossible &&
+         skip->hazard == hazard;
+}
+
+// Every pair of the table is either skipped once or covered by one step.
+constexpr bool accounts_for_every_row(const codecs::ScanPlan &plan) {
+  for (const auto &row : codecs::kScanTable) {
+    std::size_t seen = plan.skip_of(row.address, row.family) ? 1 : 0;
+    for (const auto &step : plan.step_list())
+      if (step.address == row.address && step.families.has(row.family))
+        ++seen;
+    if (seen != 1)
+      return false;
+  }
+  return true;
+}
+
+constexpr codecs::ScanHazardSet kAllHazards{
+    ScanHazard::I2cSwitch,      ScanHazard::StLpsBarometer,
+    ScanHazard::Sht4xAt0x46,    ScanHazard::Bmp5xxAt0x46,
+    ScanHazard::Imu,            ScanHazard::RegisterCodec,
+    ScanHazard::Mcp4725Dac,     ScanHazard::GpioExpander,
+    ScanHazard::TouchController, ScanHazard::SerialMemory};
+
+// The table itself.
+static_assert(codecs::kScanRowCount == 28);
+static_assert(codecs::kScanAddressCount == 19);
+static_assert(codecs::scan_family_name(ScanFamily::Bmp3xx) == "bmp3xx");
+static_assert(codecs::scan_hazard_name(ScanHazard::Imu) == "imu");
+static_assert(codecs::scan_probe_action(ScanProbe::Aht2xStatus) ==
+              codecs::ScanBusAction::PlainRead);
+static_assert(codecs::scan_probe_action(ScanProbe::Bosch) ==
+              codecs::ScanBusAction::RegisterRead);
+static_assert(codecs::scan_probe_action(ScanProbe::Sen6x) ==
+              codecs::ScanBusAction::CommandRead);
+static_assert(codecs::scan_variant_valid(ScanFamily::Sen6x, 2));
+static_assert(!codecs::scan_variant_valid(ScanFamily::Sen6x, 7));
+static_assert(!codecs::scan_variant_valid(ScanFamily::Max17048, 1));
+static_assert(!codecs::scan_variant_valid(ScanFamily::Sgp4x, 0));
+
+// The default board. Every hazard is assumed present, so only the
+// addresses with no known hazard are probed.
+constexpr auto kDefault = codecs::plan_scan(ScanBoard{});
+static_assert(kDefault.has_value());
+static_assert(kDefault->step_count == 4);
+static_assert(step_is(*kDefault, 0, 0x44, ScanProbe::ShtPair));
+static_assert(step_is(*kDefault, 1, 0x45, ScanProbe::ShtPair));
+static_assert(step_is(*kDefault, 2, 0x47, ScanProbe::Bosch));
+static_assert(step_is(*kDefault, 3, 0x61, ScanProbe::Scd30));
+static_assert(kDefault->skip_count == 22);
+static_assert(accounts_for_every_row(*kDefault));
+static_assert(skipped(*kDefault, 0x23, ScanFamily::Ltr553,
+                      ScanSkipReason::NotIdentifiable));
+static_assert(skipped(*kDefault, 0x36, ScanFamily::Max17048,
+                      ScanSkipReason::NotIdentifiable));
+static_assert(skipped(*kDefault, 0x38, ScanFamily::Aht2x,
+                      ScanSkipReason::NotIdentifiable));
+static_assert(skipped_for(*kDefault, 0x40, ScanFamily::Sht2x,
+                          ScanHazard::RegisterCodec));
+static_assert(skipped_for(*kDefault, 0x46, ScanFamily::Sht4x,
+                          ScanHazard::Bmp5xxAt0x46));
+static_assert(skipped_for(*kDefault, 0x46, ScanFamily::Bmp5xx,
+                          ScanHazard::Sht4xAt0x46));
+static_assert(skipped_for(*kDefault, 0x53, ScanFamily::Ens160,
+                          ScanHazard::SerialMemory));
+static_assert(skipped_for(*kDefault, 0x59, ScanFamily::Sgp4x,
+                          ScanHazard::GpioExpander));
+static_assert(skipped_for(*kDefault, 0x5D, ScanFamily::Sfa30,
+                          ScanHazard::StLpsBarometer));
+static_assert(skipped_for(*kDefault, 0x62, ScanFamily::Scd4x,
+                          ScanHazard::Mcp4725Dac));
+static_assert(skipped_for(*kDefault, 0x69, ScanFamily::Sps30,
+                          ScanHazard::Imu));
+static_assert(skipped_for(*kDefault, 0x6B, ScanFamily::Sen6x,
+                          ScanHazard::Imu));
+static_assert(skipped_for(*kDefault, 0x77, ScanFamily::Bme68x,
+                          ScanHazard::I2cSwitch));
+
+// The worked example of the README. A MAX17048 at 0x36 and an OV5640
+// camera at 0x3C belong to the board, an SPS30 sits at 0x69 and a SEN63C
+// at 0x6B. The board has no IMU on this bus.
+constexpr std::array<std::uint8_t, 2> kExampleReserved{0x36, 0x3C};
+constexpr ScanBoard kExampleBoard{.reserved = kExampleReserved,
+                                  .absent = {ScanHazard::Imu},
+                                  .excluded = {},
+                                  .declared = {},
+                                  .preferences = {},
+                                  .warm_boot = {}};
+constexpr auto kExample = codecs::plan_scan(kExampleBoard);
+static_assert(kExample.has_value());
+static_assert(kExample->step_count == 6);
+static_assert(step_is(*kExample, 0, 0x44, ScanProbe::ShtPair));
+static_assert(step_is(*kExample, 1, 0x45, ScanProbe::ShtPair));
+static_assert(step_is(*kExample, 2, 0x47, ScanProbe::Bosch));
+static_assert(step_is(*kExample, 3, 0x61, ScanProbe::Scd30));
+static_assert(step_is(*kExample, 4, 0x69, ScanProbe::Sensirion0x69));
+static_assert(step_is(*kExample, 5, 0x6B, ScanProbe::Sen6x));
+static_assert(kExample->steps[4].families ==
+              codecs::ScanFamilySet{ScanFamily::Sen5x, ScanFamily::Sps30});
+static_assert(kExample->steps[4].first == ScanFamily::Sen5x);
+static_assert(skipped(*kExample, 0x36, ScanFamily::Max17048,
+                      ScanSkipReason::Reserved));
+static_assert(accounts_for_every_row(*kExample));
+
+// A board that rules out every hazard. Each identifiable pair is probed and
+// the unidentifiable ones stay skipped.
+constexpr auto kOpen =
+    codecs::plan_scan(ScanBoard{.reserved = {}, .absent = kAllHazards});
+static_assert(kOpen.has_value());
+static_assert(kOpen->step_count == 17);
+static_assert(kOpen->skip_count == 3);
+static_assert(accounts_for_every_row(*kOpen));
+static_assert(step_is(*kOpen, 0, 0x40, ScanProbe::Climate0x40));
+static_assert(step_is(*kOpen, 1, 0x41, ScanProbe::Sht2x));
+// Rule 2, the BMP5xx register reads go before the SHT4x command at 0x46.
+static_assert(step_is(*kOpen, 4, 0x46, ScanProbe::Bosch));
+static_assert(step_is(*kOpen, 5, 0x46, ScanProbe::Sht4x));
+static_assert(step_is(*kOpen, 7, 0x52, ScanProbe::Ens160));
+static_assert(step_is(*kOpen, 14, 0x6B, ScanProbe::Sen6x));
+static_assert(step_is(*kOpen, 15, 0x76, ScanProbe::Bosch));
+static_assert(kOpen->steps[15].families ==
+              codecs::ScanFamilySet{ScanFamily::Bme280, ScanFamily::Bme68x,
+                                    ScanFamily::Bmp3xx});
+static_assert(step_is(*kOpen, 16, 0x77, ScanProbe::Bosch));
+
+// Excluding one family of a pair leaves the solo probe of the other.
+constexpr auto kSen5xOnly = codecs::plan_scan(
+    ScanBoard{.reserved = {},
+              .absent = {ScanHazard::Imu, ScanHazard::RegisterCodec},
+              .excluded = {ScanFamily::Sps30, ScanFamily::Hdc1080}});
+static_assert(kSen5xOnly.has_value());
+static_assert(skipped(*kSen5xOnly, 0x69, ScanFamily::Sps30,
+                      ScanSkipReason::NotAllowedByBoard));
+static_assert(skipped(*kSen5xOnly, 0x40, ScanFamily::Hdc1080,
+                      ScanSkipReason::NotAllowedByBoard));
+static_assert(step_is(*kSen5xOnly, 0, 0x40, ScanProbe::Sht2x));
+static_assert(step_is(*kSen5xOnly, 6, 0x69, ScanProbe::Sen5x));
+static_assert(accounts_for_every_row(*kSen5xOnly));
+
+// A declared part settles its address, even where a hazard was not ruled
+// out. The other family at the address is skipped as Declared.
+constexpr std::array<ScanDeclared, 4> kDeclared{{
+    {.address = 0x38, .family = ScanFamily::Aht2x, .variant = 2},
+    {.address = 0x59, .family = ScanFamily::Sgp4x, .variant = 2},
+    {.address = 0x69, .family = ScanFamily::Sps30, .variant = 0},
+    {.address = 0x23, .family = ScanFamily::Ltr553, .variant = 0},
+}};
+constexpr auto kWithDeclared = codecs::plan_scan(
+    ScanBoard{.reserved = {}, .absent = {}, .excluded = {},
+              .declared = kDeclared});
+static_assert(kWithDeclared.has_value());
+static_assert(step_is(*kWithDeclared, 0, 0x23, ScanProbe::None));
+static_assert(kWithDeclared->steps[0].action == codecs::ScanBusAction::None);
+static_assert(step_is(*kWithDeclared, 1, 0x38, ScanProbe::Aht2xStatus));
+static_assert(kWithDeclared->steps[1].declared_variant == 2);
+static_assert(step_is(*kWithDeclared, 5, 0x59, ScanProbe::Sgp4x));
+static_assert(step_is(*kWithDeclared, 7, 0x69, ScanProbe::Sps30));
+static_assert(kWithDeclared->steps[7].declared == ScanFamily::Sps30);
+static_assert(skipped(*kWithDeclared, 0x69, ScanFamily::Sen5x,
+                      ScanSkipReason::Declared));
+static_assert(accounts_for_every_row(*kWithDeclared));
+
+// Reserved wins over every other reason.
+constexpr std::array<std::uint8_t, 1> kReserve0x44{0x44};
+constexpr auto kReserved =
+    codecs::plan_scan(ScanBoard{.reserved = kReserve0x44});
+static_assert(kReserved.has_value());
+static_assert(skipped(*kReserved, 0x44, ScanFamily::Sht3x,
+                      ScanSkipReason::Reserved));
+static_assert(skipped(*kReserved, 0x44, ScanFamily::Sht4x,
+                      ScanSkipReason::Reserved));
+static_assert(step_is(*kReserved, 0, 0x45, ScanProbe::ShtPair));
+
+// A preference changes the order of the 0x69 helper.
+constexpr std::array<codecs::ScanPreference, 1> kSps30First{
+    {{.address = 0x69, .first = ScanFamily::Sps30}}};
+constexpr auto kPreferred = codecs::plan_scan(
+    ScanBoard{.reserved = {}, .absent = {ScanHazard::Imu}, .excluded = {},
+              .declared = {}, .preferences = kSps30First});
+static_assert(kPreferred.has_value());
+static_assert(kPreferred->steps[4].first == ScanFamily::Sps30);
+
+// Warm-boot prepares are opt-in and land on the step of their family.
+constexpr auto kWarm = codecs::plan_scan(
+    ScanBoard{.reserved = {},
+              .absent = {ScanHazard::Mcp4725Dac, ScanHazard::Imu},
+              .excluded = {},
+              .declared = {},
+              .preferences = {},
+              .warm_boot = {.scd4x = true, .scd4x_wake_up = false,
+                            .sen6x = true}});
+static_assert(kWarm.has_value());
+static_assert(step_is(*kWarm, 4, 0x62, ScanProbe::Scd4x));
+static_assert(kWarm->steps[4].prepare && !kWarm->steps[4].prepare_wake_up);
+static_assert(step_is(*kWarm, 6, 0x6B, ScanProbe::Sen6x));
+static_assert(kWarm->steps[6].prepare);
+static_assert(!kWarm->steps[5].prepare);
+static_assert(!kExample->steps[5].prepare);
+
+// Declaring a hazard absent enables exactly the probes it blocked.
+constexpr bool enables(ScanHazard hazard, std::uint8_t address,
+                       ScanFamily family) {
+  const auto plan = codecs::plan_scan(
+      ScanBoard{.reserved = {}, .absent = {hazard}});
+  if (!plan)
+    return false;
+  for (const auto &step : plan->step_list())
+    if (step.address == address && step.families.has(family))
+      return true;
+  return false;
+}
+static_assert(enables(ScanHazard::I2cSwitch, 0x76, ScanFamily::Bme280));
+static_assert(enables(ScanHazard::I2cSwitch, 0x77, ScanFamily::Bmp3xx));
+static_assert(enables(ScanHazard::Sht4xAt0x46, 0x46, ScanFamily::Bmp5xx));
+static_assert(enables(ScanHazard::Bmp5xxAt0x46, 0x46, ScanFamily::Sht4x));
+static_assert(enables(ScanHazard::Imu, 0x69, ScanFamily::Sps30));
+static_assert(enables(ScanHazard::Imu, 0x6B, ScanFamily::Sen6x));
+static_assert(enables(ScanHazard::RegisterCodec, 0x40, ScanFamily::Hdc1080));
+static_assert(enables(ScanHazard::RegisterCodec, 0x41, ScanFamily::Sht2x));
+static_assert(enables(ScanHazard::Mcp4725Dac, 0x62, ScanFamily::Scd4x));
+static_assert(enables(ScanHazard::GpioExpander, 0x59, ScanFamily::Sgp4x));
+static_assert(enables(ScanHazard::SerialMemory, 0x52, ScanFamily::Ens160));
+// The SFA30 needs both of its hazards ruled out.
+static_assert(!enables(ScanHazard::StLpsBarometer, 0x5D, ScanFamily::Sfa30));
+static_assert(!enables(ScanHazard::TouchController, 0x5D, ScanFamily::Sfa30));
+constexpr auto kLpsOnly = codecs::plan_scan(
+    ScanBoard{.reserved = {}, .absent = {ScanHazard::StLpsBarometer}});
+static_assert(kLpsOnly.has_value());
+static_assert(skipped_for(*kLpsOnly, 0x5D, ScanFamily::Sfa30,
+                          ScanHazard::TouchController));
+
+// Every refusal of a board.
+template <std::size_t N>
+constexpr codecs::ScanPlanError
+refusal(const std::array<ScanDeclared, N> &declared,
+        std::span<const std::uint8_t> reserved = {},
+        codecs::ScanFamilySet excluded = {}) {
+  const auto plan = codecs::plan_scan(ScanBoard{.reserved = reserved,
+                                                .absent = {},
+                                                .excluded = excluded,
+                                                .declared = declared});
+  return plan ? codecs::ScanPlanError{} : plan.error();
+}
+using codecs::ScanPlanError;
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                  {{.address = 0x63, .family = ScanFamily::Scd4x}}}) ==
+              ScanPlanError::DeclaredOutsideFamily);
+static_assert(refusal(std::array<ScanDeclared, 2>{
+                  {{.address = 0x44, .family = ScanFamily::Sht3x},
+                   {.address = 0x44, .family = ScanFamily::Sht4x}}}) ==
+              ScanPlanError::DeclaredTwice);
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                          {{.address = 0x44, .family = ScanFamily::Sht3x}}},
+                      kReserve0x44) == ScanPlanError::DeclaredReserved);
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                          {{.address = 0x44, .family = ScanFamily::Sht3x}}},
+                      {}, {ScanFamily::Sht3x}) ==
+              ScanPlanError::DeclaredExcluded);
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                  {{.address = 0x6B, .family = ScanFamily::Sen6x,
+                    .variant = 9}}}) == ScanPlanError::VariantInvalid);
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                  {{.address = 0x36, .family = ScanFamily::Max17048,
+                    .variant = 1}}}) == ScanPlanError::VariantInvalid);
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                  {{.address = 0x38, .family = ScanFamily::Aht2x}}}) ==
+              ScanPlanError::VariantRequired);
+static_assert(refusal(std::array<ScanDeclared, 1>{
+                  {{.address = 0x80, .family = ScanFamily::Sht3x}}}) ==
+              ScanPlanError::AddressOutOfRange);
+constexpr std::array<std::uint8_t, 1> kReserveHigh{0x90};
+static_assert(!codecs::plan_scan(ScanBoard{.reserved = kReserveHigh}));
+constexpr std::array<codecs::ScanPreference, 1> kBadPreference{
+    {{.address = 0x6B, .first = ScanFamily::Sen6x}}};
+static_assert(codecs::plan_scan(ScanBoard{.reserved = {}, .absent = {},
+                                          .excluded = {}, .declared = {},
+                                          .preferences = kBadPreference})
+                  .error() == ScanPlanError::PreferenceInvalid);
+
+// ---------------------------------------------------------------- the bus
+
+// One part at one address. Each callback is one whole transaction.
+struct Model {
+  virtual ~Model() = default;
+  virtual bool write(std::span<const std::uint8_t>) { return false; }
+  virtual bool read(std::span<std::uint8_t>) { return false; }
+  virtual bool write_read(std::span<const std::uint8_t> out,
+                          std::span<std::uint8_t> in) {
+    return write(out) && read(in);
+  }
+  // The address header alone with the write bit, an SMBus Quick Command.
+  virtual bool quick() { return true; }
+  bool violated = false; // a transaction changed or could harm the part
+};
+
+struct Bus {
+  std::map<std::uint8_t, Model *> models;
+  std::vector<std::uint8_t> touched; // the address of every transaction
+  std::vector<std::uint32_t> delays;
+
+  void place(std::uint8_t address, Model &model) { models[address] = &model; }
+
+  [[nodiscard]] Model *at(std::uint8_t address) {
+    touched.push_back(address);
+    const auto it = models.find(address);
+    return it == models.end() ? nullptr : it->second;
+  }
+
+  codecs::I2cScanIo io(bool with_probe = false) {
+    return {.context = this,
+            .write = write,
+            .read = read,
+            .write_read = write_read,
+            .delay_ms = delay,
+            .probe = with_probe ? probe : nullptr};
+  }
+
+  static bool write(void *context, std::uint8_t address,
+                    std::span<const std::uint8_t> data) {
+    auto *model = static_cast<Bus *>(context)->at(address);
+    return model != nullptr && model->write(data);
+  }
+  static bool read(void *context, std::uint8_t address,
+                   std::span<std::uint8_t> data) {
+    auto *model = static_cast<Bus *>(context)->at(address);
+    return model != nullptr && model->read(data);
+  }
+  static bool write_read(void *context, std::uint8_t address,
+                         std::span<const std::uint8_t> out,
+                         std::span<std::uint8_t> in) {
+    auto *model = static_cast<Bus *>(context)->at(address);
+    return model != nullptr && model->write_read(out, in);
+  }
+  static void delay(void *context, std::uint32_t milliseconds) {
+    static_cast<Bus *>(context)->delays.push_back(milliseconds);
+  }
+  static bool probe(void *context, std::uint8_t address) {
+    auto *model = static_cast<Bus *>(context)->at(address);
+    return model != nullptr && model->quick();
+  }
+
+  [[nodiscard]] bool touched_only(std::initializer_list<std::uint8_t> allowed)
+      const {
+    for (const auto address : touched)
+      if (std::find(allowed.begin(), allowed.end(), address) == allowed.end())
+        return false;
+    return true;
+  }
+  [[nodiscard]] bool touched_any(std::uint8_t address) const {
+    return std::find(touched.begin(), touched.end(), address) != touched.end();
+  }
+};
+
+void put_word(Bytes &out, std::uint16_t word) {
+  const std::array<std::uint8_t, 2> data{static_cast<std::uint8_t>(word >> 8),
+                                         static_cast<std::uint8_t>(word)};
+  out.push_back(data[0]);
+  out.push_back(data[1]);
+  out.push_back(codecs::sensirion_crc8(data));
+}
+
+std::vector<std::uint16_t> text(std::string_view chars) {
+  std::vector<std::uint16_t> words(16, 0);
+  for (std::size_t i = 0; i < chars.size() && i < 32; ++i) {
+    const auto byte = static_cast<std::uint8_t>(chars[i]);
+    words[i / 2] = static_cast<std::uint16_t>(
+        i % 2 == 0 ? byte << 8 : (words[i / 2] | byte));
+  }
+  return words;
+}
+
+// A Sensirion command part. A write names a 1 or 2 byte command. A known
+// command is ACKed and its reply waits for the next read. An unknown one
+// is NACKed, and a read with no reply waiting is NACKed, as the family
+// headers assume for a refused command.
+struct SensirionModel : Model {
+  explicit SensirionModel(std::size_t command_bytes = 2)
+      : width(command_bytes) {}
+  std::size_t width;
+  std::map<std::uint16_t, Bytes> replies;
+  std::vector<std::uint16_t> silent; // ACKed, no reply
+  std::vector<std::uint16_t> commands;
+  // Commands accepted while measuring. Everything else is NACKed.
+  bool measuring = false;
+  std::vector<std::uint16_t> while_measuring;
+  std::uint16_t stops = 0xFFFF; // the command that ends measuring
+  Bytes pending;
+
+  void answer(std::uint16_t command, const std::vector<std::uint16_t> &words) {
+    Bytes bytes;
+    for (const auto word : words)
+      put_word(bytes, word);
+    replies[command] = bytes;
+  }
+
+  bool write(std::span<const std::uint8_t> data) override {
+    pending.clear();
+    if (data.size() < width)
+      return false;
+    const auto command = static_cast<std::uint16_t>(
+        width == 1 ? data[0] : (data[0] << 8) | data[1]);
+    commands.push_back(command);
+    if (measuring &&
+        std::find(while_measuring.begin(), while_measuring.end(), command) ==
+            while_measuring.end())
+      return false;
+    if (command == stops) {
+      measuring = false;
+      return true;
+    }
+    if (std::find(silent.begin(), silent.end(), command) != silent.end())
+      return true;
+    const auto it = replies.find(command);
+    if (it == replies.end())
+      return false;
+    pending = it->second;
+    return true;
+  }
+  bool read(std::span<std::uint8_t> data) override {
+    if (pending.size() < data.size())
+      return false;
+    std::memcpy(data.data(), pending.data(), data.size());
+    pending.clear();
+    return true;
+  }
+};
+
+// A register part. A write sets the pointer, and every further byte writes
+// one register. A read returns registers from the pointer on. Read-only
+// probes must never write a register, so `writable` is off by default and
+// a register write is a violation.
+struct RegisterModel : Model {
+  std::array<std::uint8_t, 256> regs{};
+  std::uint8_t pointer = 0;
+  bool writable = false;
+  // A register that must never be accessed, as 0x01 on an ADXL345.
+  std::optional<std::uint8_t> forbidden;
+  // Registers past this end are not in the map.
+  std::uint8_t map_end = 0xFF;
+  std::uint8_t pointer_mask = 0xFF; // ST parts use bit 7 for auto increment
+
+  void touch(std::uint8_t reg) {
+    if (forbidden && reg == *forbidden)
+      violated = true;
+  }
+  bool write(std::span<const std::uint8_t> data) override {
+    if (data.empty())
+      return true;
+    pointer = static_cast<std::uint8_t>(data[0] & pointer_mask);
+    touch(pointer);
+    for (std::size_t i = 1; i < data.size(); ++i) {
+      if (!writable || pointer > map_end)
+        violated = true;
+      touch(pointer);
+      regs[pointer++] = data[i];
+    }
+    return true;
+  }
+  bool read(std::span<std::uint8_t> data) override {
+    for (auto &byte : data) {
+      touch(pointer);
+      byte = regs[pointer++];
+    }
+    return true;
+  }
+};
+
+// A TI TCA9548A. Every byte written becomes the channel mask, and a read
+// returns the mask (SCPS207H 7.5.4). Any change of the mask is a violation,
+// because it connects or cuts the parts behind the switch.
+struct SwitchModel : Model {
+  std::uint8_t mask = 0x01;
+  std::uint8_t initial = 0x01;
+  bool write(std::span<const std::uint8_t> data) override {
+    for (const auto byte : data)
+      mask = byte;
+    if (mask != initial)
+      violated = true;
+    return true;
+  }
+  bool read(std::span<std::uint8_t> data) override {
+    for (auto &byte : data)
+      byte = mask;
+    return true;
+  }
+};
+
+// A Microchip MCP4725 as scd4x.h and scd30.h describe it. A first data
+// byte with command bits 00x (Fast Mode) or 010 or 011 changes the output.
+// Command bits 1xx are reserved and ignored. A read returns status and DAC
+// bytes with no CRC.
+struct DacModel : Model {
+  bool write(std::span<const std::uint8_t> data) override {
+    if (!data.empty() && data[0] < 0x80)
+      violated = true;
+    return true;
+  }
+  bool read(std::span<std::uint8_t> data) override {
+    for (std::size_t i = 0; i < data.size(); ++i)
+      data[i] = static_cast<std::uint8_t>(i == 0 ? 0xC0 : 0x00);
+    return true;
+  }
+};
+
+// An SHT4x with a measurement result waiting. The first acknowledged read
+// header takes the result and the part deletes it (SHT4x 4.1), so any read
+// here loses it.
+struct PendingSht4xModel : Model {
+  bool write(std::span<const std::uint8_t>) override { return true; }
+  bool read(std::span<std::uint8_t> data) override {
+    violated = true;
+    std::fill(data.begin(), data.end(), std::uint8_t{0x66});
+    return true;
+  }
+};
+
+// A part the scan must never touch, a reserved camera or a part outside
+// the table. Every transaction, the Quick Command included, is a
+// violation.
+struct UntouchableModel : Model {
+  bool write(std::span<const std::uint8_t>) override {
+    violated = true;
+    return true;
+  }
+  bool read(std::span<std::uint8_t>) override {
+    violated = true;
+    return true;
+  }
+  bool quick() override {
+    violated = true;
+    return true;
+  }
+};
+
+// A part that holds its I2C interface off, a sleeping SPS30. Every
+// transaction NACKs.
+struct AsleepModel : Model {
+  bool quick() override { return false; }
+};
+
+// ---------------------------------------------------------------- parts
+
+std::unique_ptr<SensirionModel> sht3x(std::uint16_t high, std::uint16_t low) {
+  auto part = std::make_unique<SensirionModel>(2);
+  part->answer(0x3682, {high, low});
+  return part;
+}
+
+std::unique_ptr<SensirionModel> sht4x(std::uint16_t high, std::uint16_t low) {
+  auto part = std::make_unique<SensirionModel>(1);
+  part->answer(0x89, {high, low});
+  return part;
+}
+
+std::unique_ptr<SensirionModel> sen6x(std::string_view product_type,
+                                      std::string_view serial) {
+  auto part = std::make_unique<SensirionModel>(2);
+  part->answer(0xD002, text(product_type));
+  part->answer(0xD033, text(serial));
+  part->answer(0xD100, {0x0102});
+  part->silent = {0x0104};
+  part->while_measuring = {0x0104};
+  part->stops = 0x0104;
+  return part;
+}
+
+std::unique_ptr<SensirionModel> sps30() {
+  auto part = std::make_unique<SensirionModel>(2);
+  part->answer(0xD002, text("00080000"));
+  part->answer(0xD033, text("A1B2C3D4E5F6A7B8"));
+  part->answer(0xD100, {0x0203});
+  return part;
+}
+
+std::unique_ptr<SensirionModel> sen55() {
+  auto part = std::make_unique<SensirionModel>(2);
+  part->answer(0xD014, text("SEN55"));
+  part->answer(0xD033, text("5E55000000000042"));
+  part->answer(0xD100, {0x0200});
+  return part;
+}
+
+std::unique_ptr<SensirionModel> scd4x(std::uint16_t variant_word) {
+  auto part = std::make_unique<SensirionModel>(2);
+  part->answer(0x3682, {0x1122, 0x3344, 0x5566});
+  part->answer(0x202F, {variant_word});
+  part->while_measuring = {0x3F86, 0x36F6};
+  part->silent = {0x36F6};
+  part->stops = 0x3F86;
+  return part;
+}
+
+std::unique_ptr<RegisterModel> registers(
+    std::initializer_list<std::pair<std::uint8_t, std::uint8_t>> values) {
+  auto part = std::make_unique<RegisterModel>();
+  for (const auto &[reg, value] : values)
+    part->regs[reg] = value;
+  return part;
+}
+
+// ---------------------------------------------------------------- runs
+
+[[nodiscard]] codecs::ScanReport run(const codecs::ScanPlan &plan, Bus &bus,
+                                     bool with_probe = false,
+                                     std::uint32_t now_ms = 0) {
+  const auto io = bus.io(with_probe);
+  const auto report = codecs::run_scan(plan, io, now_ms);
+  CHECK(report.has_value());
+  return report ? *report : codecs::ScanReport{};
+}
+
+[[nodiscard]] std::optional<codecs::ScanStepResult>
+result_at(const codecs::ScanReport &report, std::uint8_t address,
+          ScanProbe probe) {
+  for (const auto &step : report.step_list())
+    if (step.address == address && step.probe == probe)
+      return step;
+  return std::nullopt;
+}
+
+// A bus with one hazard model on each hazard address the table names, and
+// the IMUs of the brief at 0x68 and 0x6B. Under the default plan not one
+// of them sees a transaction.
+void default_rules_touch_no_hazard() {
+  SwitchModel tca76;
+  SwitchModel tca77;
+  RegisterModel lps;
+  lps.pointer_mask = 0x7F;
+  lps.map_end = 0x33; // LPS22HB DocID027083 section 8
+  lps.writable = true;
+  RegisterModel adxl345;
+  adxl345.regs[0x00] = 0xE5;
+  adxl345.forbidden = 0x01;
+  PendingSht4xModel waiting;
+  RegisterModel qmi8658a;
+  qmi8658a.map_end = 0x60; // sen6x.h, table 19 ends at 0x60
+  qmi8658a.writable = true;
+  RegisterModel bmi270_0x68;
+  bmi270_0x68.map_end = 0x7E;
+  bmi270_0x68.writable = true;
+  RegisterModel bmi270_0x69 = bmi270_0x68;
+  RegisterModel es7210; // a register 0xFC write is a violation
+  RegisterModel aw9523b;
+  DacModel mcp4725;
+  RegisterModel eeprom;
+
+  Bus bus;
+  bus.place(0x76, tca76);
+  bus.place(0x77, tca77);
+  bus.place(0x5D, lps);
+  bus.place(0x53, adxl345);
+  bus.place(0x46, waiting);
+  bus.place(0x6B, qmi8658a);
+  bus.place(0x68, bmi270_0x68);
+  bus.place(0x69, bmi270_0x69);
+  bus.place(0x40, es7210);
+  bus.place(0x59, aw9523b);
+  bus.place(0x62, mcp4725);
+  bus.place(0x52, eeprom);
+
+  for (const bool with_probe : {false, true}) {
+    bus.touched.clear();
+    const auto report = run(*kDefault, bus, with_probe);
+    CHECK(bus.touched_only({0x44, 0x45, 0x47, 0x61}));
+    CHECK(report.found_count == 0);
+    CHECK(report.step_count == 4);
+    for (const auto &step : report.step_list())
+      CHECK(step.outcome == ScanOutcome::NoAnswer);
+  }
+  for (const Model *model :
+       std::initializer_list<const Model *>{
+           &tca76, &tca77, &lps, &adxl345, &waiting, &qmi8658a,
+           &bmi270_0x68, &bmi270_0x69, &es7210, &aw9523b, &mcp4725, &eeprom})
+    CHECK(!model->violated);
+
+  // The worked example board on the same bus. Its IMU promise is false
+  // here, so the 0x6B and 0x69 probes reach the IMUs and harm them. This
+  // is why Imu stays a hazard until the board rules it out.
+  bus.touched.clear();
+  const auto report = run(*kExample, bus);
+  CHECK(qmi8658a.violated);
+  CHECK(bmi270_0x69.violated);
+  CHECK(!bmi270_0x68.violated);
+  CHECK(!bus.touched_any(0x68));
+  CHECK(result_at(report, 0x6B, ScanProbe::Sen6x)->outcome ==
+        ScanOutcome::Unrecognized);
+}
+
+// The probe each hazard blocks really harms its model. Each case rules out
+// one hazard that is in fact present.
+void each_hazard_is_real() {
+  {
+    SwitchModel tca;
+    Bus bus;
+    bus.place(0x76, tca);
+    const auto plan =
+        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::I2cSwitch}});
+    CHECK(plan.has_value());
+    const auto report = run(*plan, bus);
+    CHECK(tca.violated);
+    // The switch reads back the byte written, which names no part.
+    CHECK(result_at(report, 0x76, ScanProbe::Bosch)->outcome ==
+          ScanOutcome::Unrecognized);
+  }
+  {
+    RegisterModel lps;
+    lps.pointer_mask = 0x7F;
+    lps.map_end = 0x33;
+    lps.writable = true;
+    Bus bus;
+    bus.place(0x5D, lps);
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .absent = {ScanHazard::StLpsBarometer, ScanHazard::TouchController}});
+    CHECK(plan.has_value());
+    static_cast<void>(run(*plan, bus));
+    CHECK(lps.violated); // 0xD0 0x60 writes register 0x50, past 0x33
+  }
+  {
+    PendingSht4xModel waiting;
+    Bus bus;
+    bus.place(0x46, waiting);
+    const auto plan =
+        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::Sht4xAt0x46}});
+    CHECK(plan.has_value());
+    static_cast<void>(run(*plan, bus));
+    CHECK(waiting.violated);
+  }
+  {
+    DacModel mcp4725;
+    Bus bus;
+    bus.place(0x62, mcp4725);
+    const auto plan =
+        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::Mcp4725Dac}});
+    CHECK(plan.has_value());
+    static_cast<void>(run(*plan, bus));
+    CHECK(mcp4725.violated);
+  }
+  {
+    RegisterModel aw9523b;
+    Bus bus;
+    bus.place(0x59, aw9523b);
+    const auto plan =
+        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::GpioExpander}});
+    CHECK(plan.has_value());
+    static_cast<void>(run(*plan, bus));
+    CHECK(aw9523b.violated);
+  }
+  {
+    RegisterModel es7210;
+    Bus bus;
+    bus.place(0x40, es7210);
+    const auto plan =
+        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::RegisterCodec}});
+    CHECK(plan.has_value());
+    static_cast<void>(run(*plan, bus));
+    CHECK(es7210.violated);
+  }
+  {
+    // An MCP4725 at 0x61 is no hazard for the SCD30 probe (scd30.h). It
+    // runs under the default plan and the DAC keeps its output.
+    DacModel mcp4725;
+    Bus bus;
+    bus.place(0x61, mcp4725);
+    const auto report = run(*kDefault, bus);
+    CHECK(!mcp4725.violated);
+    CHECK(result_at(report, 0x61, ScanProbe::Scd30)->outcome ==
+          ScanOutcome::Unrecognized);
+  }
+}
+
+// An ADXL345 is not a hazard class. The ENS160 probe reads 0x00, gets
+// 0xE5 and stops before register 0x01 (ens160.h).
+void adxl345_is_safe_for_ens160() {
+  RegisterModel adxl345;
+  adxl345.regs[0x00] = 0xE5;
+  adxl345.regs[0x01] = 0x00;
+  adxl345.forbidden = 0x01;
+  Bus bus;
+  bus.place(0x53, adxl345);
+  const auto plan =
+      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::SerialMemory}});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  CHECK(!adxl345.violated);
+  const auto step = result_at(report, 0x53, ScanProbe::Ens160);
+  CHECK(step && step->outcome == ScanOutcome::Unrecognized);
+  CHECK(step->detail ==
+        std::to_underlying(codecs::Ens160Error::UnknownPartId));
+}
+
+// The README example. A MAX17048 at 0x36 and an OV5640 at 0x3C are
+// reserved and never touched, the SPS30 and the SEN63C are found.
+void worked_example() {
+  UntouchableModel max17048;
+  UntouchableModel ov5640;
+  auto sps = sps30();
+  auto sen63c = sen6x("0x00085700", "SEN63C0000000001");
+  Bus bus;
+  bus.place(0x36, max17048);
+  bus.place(0x3C, ov5640);
+  bus.place(0x69, *sps);
+  bus.place(0x6B, *sen63c);
+
+  const auto report = run(*kExample, bus, true);
+  CHECK(!max17048.violated && !ov5640.violated);
+  CHECK(!bus.touched_any(0x36) && !bus.touched_any(0x3C));
+  CHECK(report.found_count == 2);
+
+  const auto found_sps = report.found_at(0x69);
+  CHECK(found_sps && found_sps->family == ScanFamily::Sps30);
+  CHECK(found_sps->variant == std::to_underlying(codecs::Sps30Variant::Sps30));
+  CHECK(found_sps->serial_text &&
+        found_sps->serial_text->view() == "A1B2C3D4E5F6A7B8");
+  CHECK(found_sps->firmware ==
+        (codecs::ScanVersion{.major = 2, .minor = 3}));
+  CHECK(!found_sps->declared);
+
+  const auto found_sen = report.found_at(0x6B);
+  CHECK(found_sen && found_sen->family == ScanFamily::Sen6x);
+  CHECK(found_sen->variant ==
+        std::to_underlying(codecs::Sen6xVariant::Sen63c));
+  CHECK(found_sen->serial_text &&
+        found_sen->serial_text->view() == "SEN63C0000000001");
+  CHECK(found_sen->firmware ==
+        (codecs::ScanVersion{.major = 1, .minor = 2}));
+  CHECK(!report.sen6x_stopped_ms);
+
+  // The SEN5x was asked first at 0x69 and NACKed 0xD014, then the SPS30
+  // answered 0xD002.
+  CHECK(sps->commands.size() >= 2 && sps->commands[0] == 0xD014 &&
+        sps->commands[1] == 0xD002);
+  // Empty addresses NACK the presence probe and get no other traffic.
+  CHECK(result_at(report, 0x44, ScanProbe::ShtPair)->outcome ==
+        ScanOutcome::NoAnswer);
+  CHECK(std::count(bus.touched.begin(), bus.touched.end(), 0x44) == 1);
+}
+
+// A bus with one part of nearly every family, every hazard ruled out.
+void full_bus() {
+  auto sht31 = sht3x(0x0102, 0x0304);
+  auto sht40 = sht4x(0xAAAA, 0x5555);
+  auto bmp581 = registers({{0x01, 0x50}, {0x02, 0x32}});
+  auto ens160 = registers({{0x00, 0x60}, {0x01, 0x01}});
+  auto sgp = std::make_unique<SensirionModel>(2);
+  sgp->answer(0x3682, {0x0000, 0x0123, 0x4567});
+  auto sfa = std::make_unique<SensirionModel>(2);
+  sfa->answer(0xD060, text("SFA30MARK0001"));
+  auto scd30 = std::make_unique<SensirionModel>(2);
+  scd30->answer(0xD100, {0x0342});
+  auto scd41 = scd4x(0x1440);
+  auto sen5 = sen55();
+  auto sen66 = sen6x("0x00085300", "SEN66SERIAL");
+  auto bme280 = registers({{0xD0, 0x60}});
+  auto bme688 = registers({{0xD0, 0x61}, {0xF0, 0x01}});
+
+  Bus bus;
+  bus.place(0x44, *sht31);
+  bus.place(0x45, *sht40);
+  bus.place(0x47, *bmp581);
+  bus.place(0x52, *ens160);
+  bus.place(0x59, *sgp);
+  bus.place(0x5D, *sfa);
+  bus.place(0x61, *scd30);
+  bus.place(0x62, *scd41);
+  bus.place(0x69, *sen5);
+  bus.place(0x6B, *sen66);
+  bus.place(0x76, *bme280);
+  bus.place(0x77, *bme688);
+
+  const auto report = run(*kOpen, bus, true);
+  for (const Model *model : std::initializer_list<const Model *>{
+           bmp581.get(), ens160.get(), bme280.get(), bme688.get()})
+    CHECK(!model->violated); // the register probes never write a register
+
+  CHECK(report.found_count == 12);
+  const auto found = [&](std::uint8_t address) {
+    const auto part = report.found_at(address);
+    CHECK(part.has_value());
+    return part.value_or(codecs::ScanFound{});
+  };
+  CHECK(found(0x44).family == ScanFamily::Sht3x);
+  CHECK(found(0x44).variant ==
+        std::to_underlying(codecs::Sht3xVariant::Sht3x));
+  CHECK(found(0x44).serial == 0x01020304u);
+  CHECK(found(0x45).family == ScanFamily::Sht4x);
+  CHECK(found(0x45).serial == 0xAAAA5555u);
+  CHECK(found(0x47).family == ScanFamily::Bmp5xx);
+  CHECK(found(0x47).variant ==
+        std::to_underlying(codecs::Bmp5xxVariant::Bmp581));
+  CHECK(found(0x47).id == 0x50 && found(0x47).revision == 0x32);
+  CHECK(found(0x52).family == ScanFamily::Ens160);
+  CHECK(found(0x52).id == 0x0160);
+  // The SGP40 and SGP41 give no product id, so the member stays unknown.
+  CHECK(found(0x59).family == ScanFamily::Sgp4x && found(0x59).variant == 0);
+  CHECK(found(0x59).serial == 0x000001234567u && !found(0x59).declared);
+  CHECK(found(0x5D).family == ScanFamily::Sfa30);
+  CHECK(found(0x5D).serial_text->view() == "SFA30MARK0001");
+  CHECK(found(0x61).family == ScanFamily::Scd30);
+  CHECK(found(0x61).firmware == (codecs::ScanVersion{.major = 3, .minor = 0x42}));
+  CHECK(found(0x62).family == ScanFamily::Scd4x);
+  CHECK(found(0x62).variant ==
+        std::to_underlying(codecs::Scd4xVariant::Scd41));
+  CHECK(found(0x62).serial == 0x112233445566u && found(0x62).id == 0x1440);
+  CHECK(found(0x69).family == ScanFamily::Sen5x);
+  CHECK(found(0x69).variant ==
+        std::to_underlying(codecs::Sen5xVariant::Sen55));
+  CHECK(found(0x69).serial_text->view() == "5E55000000000042");
+  CHECK(found(0x69).firmware == (codecs::ScanVersion{.major = 2, .minor = 0}));
+  CHECK(found(0x6B).variant ==
+        std::to_underlying(codecs::Sen6xVariant::Sen66));
+  CHECK(found(0x76).family == ScanFamily::Bme280);
+  CHECK(found(0x76).variant ==
+        std::to_underlying(codecs::Bme280Variant::Bme280));
+  CHECK(found(0x77).family == ScanFamily::Bme68x);
+  CHECK(found(0x77).variant ==
+        std::to_underlying(codecs::Bme68xVariant::Bme688));
+
+  // Without a part, 0x40, 0x41, 0x46 and 0x53 NACK.
+  CHECK(result_at(report, 0x40, ScanProbe::Climate0x40)->outcome ==
+        ScanOutcome::NoAnswer);
+  CHECK(result_at(report, 0x46, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::NoAnswer);
+}
+
+// At 0x46 the BMP5xx probe runs first. Once it finds the part, the SHT4x
+// command is never sent.
+void found_part_resolves_later_steps() {
+  auto bmp585 = registers({{0x01, 0x51}, {0x02, 0x32}});
+  Bus bus;
+  bus.place(0x46, *bmp585);
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .absent = {ScanHazard::Sht4xAt0x46, ScanHazard::Bmp5xxAt0x46}});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  CHECK(result_at(report, 0x46, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::Found);
+  CHECK(result_at(report, 0x46, ScanProbe::Sht4x)->outcome ==
+        ScanOutcome::Resolved);
+  CHECK(report.found_at(0x46)->variant ==
+        std::to_underlying(codecs::Bmp5xxVariant::Bmp585));
+  CHECK(!bmp585->violated);
+}
+
+// A BME680 whose 0x00 reads 0x60 names two families. The scan says so and
+// does not guess. A board that declares the family settles it.
+void ambiguous_bosch() {
+  auto bme680 = registers({{0xD0, 0x61}, {0x00, 0x60}, {0xF0, 0x00}});
+  Bus bus;
+  bus.place(0x77, *bme680);
+  const auto open =
+      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::I2cSwitch}});
+  CHECK(open.has_value());
+  const auto report = run(*open, bus);
+  const auto step = result_at(report, 0x77, ScanProbe::Bosch);
+  CHECK(step && step->outcome == ScanOutcome::Ambiguous);
+  CHECK(step->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::Ambiguous));
+  CHECK(!report.found_at(0x77));
+
+  constexpr std::array<ScanDeclared, 1> kBme68x{
+      {{.address = 0x77, .family = ScanFamily::Bme68x}}};
+  const auto declared = codecs::plan_scan(
+      ScanBoard{.reserved = {}, .absent = {}, .excluded = {},
+                .declared = kBme68x});
+  CHECK(declared.has_value());
+  CHECK(declared->skip_of(0x77, ScanFamily::Bmp3xx)->reason ==
+        ScanSkipReason::Declared);
+  // A declared address with one family left runs that family's own solo
+  // probe, here identify_bosch(), and the declaration settles the answer.
+  const auto settled = run(*declared, bus);
+  const auto part = settled.found_at(0x77);
+  CHECK(part && part->family == ScanFamily::Bme68x);
+  CHECK(part->variant == std::to_underlying(codecs::Bme68xVariant::Bme680));
+  CHECK(result_at(settled, 0x77, ScanProbe::Bosch)->outcome ==
+        ScanOutcome::Found);
+  CHECK(!bme680->violated);
+}
+
+// Declared parts. A declaration fills the member a part cannot report, and
+// a device that names another member wins with Conflict.
+void declared_parts() {
+  RegisterModel max17048;
+  max17048.regs[0x08] = 0x00;
+  max17048.regs[0x09] = 0x12;
+  struct AhtModel : Model {
+    bool read(std::span<std::uint8_t> data) override {
+      std::fill(data.begin(), data.end(), std::uint8_t{0x18});
+      return true;
+    }
+  } aht20;
+  auto sgp41 = std::make_unique<SensirionModel>(2);
+  sgp41->answer(0x3682, {0x0001, 0x0002, 0x0003});
+  auto sht35 = sht3x(0x0A0B, 0x0C0D);
+  auto scd41 = scd4x(0x1000);
+  RegisterModel ltr553;
+
+  Bus bus;
+  bus.place(0x36, max17048);
+  bus.place(0x38, aht20);
+  bus.place(0x59, *sgp41);
+  bus.place(0x44, *sht35);
+  bus.place(0x62, *scd41);
+  bus.place(0x23, ltr553);
+
+  constexpr std::array<ScanDeclared, 6> kParts{{
+      {.address = 0x23, .family = ScanFamily::Ltr553, .variant = 0},
+      {.address = 0x36, .family = ScanFamily::Max17048, .variant = 0},
+      {.address = 0x38, .family = ScanFamily::Aht2x, .variant = 2},
+      {.address = 0x44, .family = ScanFamily::Sht3x, .variant = 4},
+      {.address = 0x59, .family = ScanFamily::Sgp4x, .variant = 2},
+      {.address = 0x62, .family = ScanFamily::Scd4x, .variant = 1},
+  }};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kParts});
+  CHECK(plan.has_value());
+
+  // With no presence probe the LTR553 cannot be checked at all.
+  const auto blind = run(*plan, bus);
+  CHECK(result_at(blind, 0x23, ScanProbe::None)->outcome ==
+        ScanOutcome::Unconfirmed);
+  CHECK(blind.found_at(0x23)->declared);
+  CHECK(!bus.touched_any(0x23));
+
+  bus.touched.clear();
+  const auto report = run(*plan, bus, true);
+  CHECK(result_at(report, 0x23, ScanProbe::None)->outcome ==
+        ScanOutcome::Confirmed);
+  CHECK(result_at(report, 0x36, ScanProbe::Max17048Version)->outcome ==
+        ScanOutcome::Confirmed);
+  CHECK(report.found_at(0x36)->id == 0x0012);
+  CHECK(report.found_at(0x36)->variant == 0);
+  CHECK(result_at(report, 0x38, ScanProbe::Aht2xStatus)->outcome ==
+        ScanOutcome::Confirmed);
+  CHECK(report.found_at(0x38)->variant ==
+        std::to_underlying(codecs::Aht2xVariant::Aht20));
+  CHECK(report.found_at(0x38)->declared);
+  // The SHT3x names only its family, so the board's SHT35 is kept.
+  CHECK(result_at(report, 0x44, ScanProbe::Sht3x)->outcome ==
+        ScanOutcome::Found);
+  CHECK(report.found_at(0x44)->variant ==
+        std::to_underlying(codecs::Sht3xVariant::Sht35));
+  CHECK(report.found_at(0x44)->declared);
+  // The SGP4x takes the member from the board.
+  CHECK(report.found_at(0x59)->variant ==
+        std::to_underlying(codecs::Sgp4xVariant::Sgp41));
+  CHECK(report.found_at(0x59)->declared);
+  // The board said SCD40, the part says SCD41. The device wins.
+  CHECK(result_at(report, 0x62, ScanProbe::Scd4x)->outcome ==
+        ScanOutcome::Conflict);
+  CHECK(report.found_at(0x62)->variant ==
+        std::to_underlying(codecs::Scd4xVariant::Scd41));
+  CHECK(!max17048.violated && !ltr553.violated);
+
+  // A declared part that is not there.
+  Bus empty;
+  const auto missing = run(*plan, empty, true);
+  CHECK(missing.found_count == 0);
+  for (const auto &step : missing.step_list())
+    CHECK(step.outcome == ScanOutcome::NoAnswer);
+}
+
+// The device names another family than the board declared.
+void declared_family_conflict() {
+  auto sen63c = sen6x("0x00085700", "X");
+  Bus bus;
+  bus.place(0x6B, *sen63c);
+  constexpr std::array<ScanDeclared, 1> kSen66{
+      {{.address = 0x6B, .family = ScanFamily::Sen6x, .variant = 4}}};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kSen66});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  CHECK(result_at(report, 0x6B, ScanProbe::Sen6x)->outcome ==
+        ScanOutcome::Conflict);
+  CHECK(report.found_at(0x6B)->variant ==
+        std::to_underlying(codecs::Sen6xVariant::Sen63c));
+  CHECK(!report.found_at(0x6B)->declared);
+}
+
+// Sensors left measuring by an earlier boot. The prepares are opt-in.
+void warm_boot() {
+  auto scd41 = scd4x(0x1000);
+  scd41->measuring = true;
+  auto sen63c = sen6x("0x00085700", "W");
+  sen63c->measuring = true;
+  Bus bus;
+  bus.place(0x62, *scd41);
+  bus.place(0x6B, *sen63c);
+
+  const auto cold = codecs::plan_scan(ScanBoard{
+      .absent = {ScanHazard::Mcp4725Dac, ScanHazard::Imu}});
+  CHECK(cold.has_value());
+  const auto refused = run(*cold, bus);
+  CHECK(result_at(refused, 0x62, ScanProbe::Scd4x)->outcome ==
+        ScanOutcome::NoAnswer);
+  CHECK(result_at(refused, 0x6B, ScanProbe::Sen6x)->outcome ==
+        ScanOutcome::NoAnswer);
+
+  scd41->commands.clear();
+  sen63c->commands.clear();
+  const auto report = run(*kWarm, bus, true, 12345);
+  CHECK(report.found_at(0x62).has_value());
+  CHECK(report.found_at(0x6B).has_value());
+  // wake_up was turned off, so only the stop is sent before identify().
+  CHECK(scd41->commands.size() >= 2 && scd41->commands[0] == 0x3F86 &&
+        scd41->commands[1] == 0x3682);
+  CHECK(sen63c->commands.size() >= 2 && sen63c->commands[0] == 0x0104 &&
+        sen63c->commands[1] == 0xD002);
+  CHECK(report.sen6x_stopped_ms == 12345u);
+  CHECK(std::find(bus.delays.begin(), bus.delays.end(), 1400u) !=
+        bus.delays.end());
+}
+
+// The SCD4x serial is read but its variant command NACKs. The family is
+// known and the member is not.
+void scd4x_variant_unavailable() {
+  auto scd = std::make_unique<SensirionModel>(2);
+  scd->answer(0x3682, {0x0001, 0x0002, 0x0003});
+  Bus bus;
+  bus.place(0x62, *scd);
+  const auto plan =
+      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::Mcp4725Dac}});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  const auto step = result_at(report, 0x62, ScanProbe::Scd4x);
+  CHECK(step && step->outcome == ScanOutcome::Found);
+  CHECK(step->detail ==
+        std::to_underlying(codecs::Scd4xError::VariantUnavailable));
+  CHECK(report.found_at(0x62)->variant == 0);
+}
+
+// A sleeping SPS30 NACKs everything, which reads as an empty address.
+void asleep_sps30() {
+  AsleepModel sleeping;
+  Bus bus;
+  bus.place(0x69, sleeping);
+  const auto report = run(*kExample, bus, true);
+  CHECK(result_at(report, 0x69, ScanProbe::Sensirion0x69)->outcome ==
+        ScanOutcome::NoAnswer);
+  CHECK(std::count(bus.touched.begin(), bus.touched.end(), 0x69) == 1);
+}
+
+// Something answers 0x44 with replies that fit no family.
+void unrecognized_answer() {
+  auto noise = std::make_unique<SensirionModel>(2);
+  noise->replies[0x3682] = Bytes{1, 2, 3, 4, 5, 6};
+  Bus bus;
+  bus.place(0x44, *noise);
+  const auto report = run(*kDefault, bus);
+  CHECK(result_at(report, 0x44, ScanProbe::ShtPair)->outcome ==
+        ScanOutcome::Unrecognized);
+}
+
+void io_unset() {
+  codecs::I2cScanIo io{};
+  CHECK(codecs::run_scan(*kDefault, io).error() ==
+        codecs::ScanRunError::IoUnset);
+  Bus bus;
+  io = bus.io();
+  io.write_read = nullptr;
+  CHECK(!codecs::run_scan(*kDefault, io).has_value());
+  CHECK(bus.touched.empty());
+}
+
+void names() {
+  CHECK(codecs::scan_skip_reason_name(ScanSkipReason::Declared) == "declared");
+  CHECK(codecs::scan_outcome_name(ScanOutcome::Ambiguous) == "ambiguous");
+  CHECK(std::string_view(codecs::scan_plan_error_name(
+            ScanPlanError::VariantRequired)) == "variant-required");
+  CHECK(std::string_view(codecs::scan_run_error_name(
+            codecs::ScanRunError::IoUnset)) == "io-unset");
+  CHECK(codecs::scan_bus_action_name(codecs::ScanBusAction::ModeWrite) ==
+        "mode-write");
+  CHECK(codecs::scan_probe_name(ScanProbe::Sensirion0x69) == "sensirion-0x69");
+  for (std::uint8_t value = 1; value <= codecs::kScanHazardCount; ++value)
+    CHECK(codecs::scan_hazard_name(static_cast<ScanHazard>(value)) !=
+          "unknown");
+  CHECK(codecs::scan_hazard_name(
+            static_cast<ScanHazard>(codecs::kScanHazardCount + 1)) ==
+        "unknown");
+}
+
+} // namespace
+
+int main() {
+  default_rules_touch_no_hazard();
+  each_hazard_is_real();
+  adxl345_is_safe_for_ens160();
+  worked_example();
+  full_bus();
+  found_part_resolves_later_steps();
+  ambiguous_bosch();
+  declared_parts();
+  declared_family_conflict();
+  warm_boot();
+  scd4x_variant_unavailable();
+  asleep_sps30();
+  unrecognized_answer();
+  io_unset();
+  names();
+  return 0;
+}

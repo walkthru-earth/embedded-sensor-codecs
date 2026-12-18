@@ -55,6 +55,7 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h` | none, written here | | The datasheets above, TI INA219 datasheet SBOS448G and the Bosch BMP581 and BMP585 datasheets for the parts that share the addresses |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here | | The Bosch Sensortec datasheets listed below, the TI TCA9548A datasheet and the Sensirion SHT4x datasheet. Register widths and the BME68x variant id values were read from the Bosch BME68x Sensor API as facts. No Bosch driver code and no BSEC |
+| `include/embedded_sensor_codecs/i2c_scan.h`, `tests/test_i2c_scan.cpp` | none, written here for 1.2.0 | | The family headers of this library and the datasheets they cite, and the SMBus specification version 3.3 section 6.5.1 for the Quick Command note. No vendor or library code |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
 ## Sensirion's own SEN63C driver
@@ -148,4 +149,5 @@ scale factors and timings. Facts are not copied code.
 | Bosch Sensortec BMP390 | BST-BMP390-DS002-07, revision 1.7, March 2021 |
 | Bosch Sensortec BMP581 | BST-BMP581-DS004-13, revision 1.13, April 2025 |
 | Bosch Sensortec BMP585 | BST-BMP585-DS003-02, revision 1.2, March 2024 |
+| SMBus | System Management Bus (SMBus) Specification, version 3.3, 12 May 2024, System Management Interface Forum, section 6.5.1 Quick Command, for the `probe` note of `i2c_scan.h` |
 | Texas Instruments TCA9548A | SCPS207H, May 2012, revised September 2024, for what the Bosch id reads do to a switch at 0x76 or 0x77 |

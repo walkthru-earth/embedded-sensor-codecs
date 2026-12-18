@@ -60,6 +60,7 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `bmp3xx.h` | Bosch BMP388, BMP390 | Chip id and the BMP390 revision id, trim words, the datasheet float compensation, typed oversampling, output data rate and filter, forced and normal mode, typical conversion time per part |
 | `bmp5xx.h` | Bosch BMP581, BMP585 | Chip id confirmed by the revision id, the power-up check, on-chip compensated temperature and pressure, typed oversampling, output data rate and separate filters whose output the data registers return, standby first mode changes, conversion times and the table of allowed rates |
 | `bosch_identify.h` | Bosch at 0x46, 0x47, 0x76 and 0x77 | `identify_bosch()` names the family and variant from register reads, and returns `Ambiguous` instead of a guess when two id registers both name a part. Each read writes its register number first, see the address notes below |
+| `i2c_scan.h` | Every I2C family above | `plan_scan()` turns a board description into an ordered list of read-only identify steps and a typed reason for every (address, family) pair it skips, at build time if you like. `run_scan()` runs the plan through one bus struct and reports each part found with its member, serial and firmware where the part gives them, and `Ambiguous` or `Conflict` instead of a guess. Risky probes stay off until the board rules out the parts they could harm, see [Scanning a bus](#scanning-a-bus) |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
 | `version.h` | | Release number and the C++23 check |
 
@@ -446,6 +447,85 @@ No Bosch part takes a setting from these reads, but each one writes its register
 - Every Sensirion SHT4x with the C address option sits at 0x46 (SHT4x datasheet 7.3, table 11), for example the SHT40-CD1B of table 12, and `identify_0x46()` in `climate_identify.h` probes it there. The BMP5xx probe writes 0x01 and 0x02, which are not SHT4x commands, and its read can take the first byte of a waiting SHT4x result, which the SHT4x then deletes (SHT4x 4.1). A BMP5xx is named only when REV_ID 0x02 also reads 0x32. Both datasheets list only 0x32, so a later silicon revision gives `UnknownRevision`, and `identify_bosch()` keeps its REV_ID in `bytes.reg_02` while `Bmp5xx::identify()` drops it. A board that knows it carries a BMP581 or BMP585 there names the part from its own configuration and constructs `Bmp5xx` directly. **Never probe 0x46 with the Bosch helpers on a board that may carry an SHT4x there, and never run `identify_0x46()` on a board that may carry a BMP581 or BMP585 there.**
 - On a BME68x register 0x00 is `res_heat_val`, a factory trim. A part whose trim reads 0x50 or 0x60 gives `Ambiguous` every time. Such a board names the family and calls `Bme68x::identify()`.
 
+### Scanning a bus
+
+`i2c_scan.h` finds the parts of this library on one I2C bus without harming anything else on it. Every identify call writes something, and every device at that address receives those bytes. So the planner probes an address only when the board has said enough about it.
+
+The planner knows every (address, family) pair in `kScanTable`, which the build checks against each family's `kAddresses`. For each pair it names the helper that probes it, what that helper puts on the bus and the hazard classes below. A hazard is another kind of part that may sit at the same address.
+
+| Hazard | Where | Blocks | What the probe would do |
+| :--- | :--- | :--- | :--- |
+| `I2cSwitch` | 0x76, 0x77 | BME280, BME68x, BMP3xx | A TCA9548A stores the register byte as its channel mask (`bosch_identify.h`) |
+| `StLpsBarometer` | 0x5D | SFA30 | An LPS22HB or LPS25HB takes 0xD0 0x60 as a write to register 0x50, outside its map, and its datasheet warns of permanent damage (`sfa30.h`) |
+| `Sht4xAt0x46` | 0x46 | BMP5xx | The register read takes the first byte of a waiting SHT4x result, which the SHT4x then deletes |
+| `Bmp5xxAt0x46` | 0x46 | SHT4x | A BMP581 or BMP585 takes the SHT4x command 0x89 as a register pointer |
+| `Imu` | 0x69, 0x6B | SEN5x, SPS30, SEN6x | A BMI270 at 0x69 or a QMI8658A at 0x6B takes each Sensirion command as a write to register 0xD0 |
+| `RegisterCodec` | 0x40, 0x41 | SHT2x, HDC1080 | A part with a writable register 0xFC, such as an ES7210, takes 0xFC 0xC9 as a register write |
+| `Mcp4725Dac` | 0x62 | SCD4x | The SCD4x writes are MCP4725 Fast Mode writes that power its output down until a power cycle |
+| `GpioExpander` | 0x59 | SGP4x | An AW9523B takes the serial command as a write to its reserved register 0x36 |
+| `TouchController` | 0x5D | SFA30 | MPR121 and GT911 parts were not checked |
+| `SerialMemory` | 0x52, 0x53 | ENS160 | An EEPROM, FRAM, LTR390, Nunchuck or seesaw board was not checked |
+
+The default rules follow.
+
+- A hazard is assumed present until the board lists it in `absent`, so every risky probe is opt in. With an empty `ScanBoard` only 0x44, 0x45, 0x47 and 0x61 are probed.
+- `absent` means no such part at any address the planner may probe. A part at a reserved address does not count, so a board with a TCA9548A at 0x70 reserves 0x70 and may still rule out `I2cSwitch`.
+- A reserved address is never touched.
+- `ltr553.h` and `max17048.h` have no `identify()`, and no read can name an AHT10, AHT20 or AHT21. The planner skips these as `NotIdentifiable` until the board declares them. An AHT needs its variant. A declared MAX17048 is confirmed by one VERSION read and a declared AHT by one status read.
+- A declared part settles its address. Only its own family runs there, and the other families there are skipped as `Declared`. Two parts cannot share one address, so the hazards there no longer apply.
+- Read-only probes go before command writes at one address, so at 0x46 the BMP5xx register reads go before the SHT4x command. A step that finds its part ends the probing at that address.
+- The SCD4x and SEN6x warm-boot prepares write to the sensor and run only when `warm_boot` turns them on. A sleeping SPS30 reads as an empty address. Wake it first.
+- An ADXL345 at 0x53 is no hazard. Its id at 0x00 reads 0xE5, so the ENS160 probe stops before the register 0x01 the ADXL345 forbids.
+
+A worked example. The board has a MAX17048 fuel gauge at 0x36 and an OV5640 camera at 0x3C, and no IMU on this bus. An SPS30 sits at 0x69 and a SEN63C at 0x6B.
+
+```cpp
+#include <embedded_sensor_codecs/i2c_scan.h>
+
+namespace esc = embedded_sensor_codecs;
+
+constexpr std::array<std::uint8_t, 2> kReserved{0x36, 0x3C};
+constexpr esc::ScanBoard kBoard{.reserved = kReserved, .absent = {esc::ScanHazard::Imu}};
+constexpr auto kPlan = esc::plan_scan(kBoard);
+static_assert(kPlan && kPlan->step_count == 6);
+
+const esc::I2cScanIo io{.context = my_bus, .write = i2c_write, .read = i2c_read,
+                        .write_read = i2c_write_read, .delay_ms = sleep_ms, .probe = nullptr};
+
+void scan_at_boot() {
+  const auto report = esc::run_scan(*kPlan, io, now_ms());
+  if (!report) return;
+  for (const auto &part : report->found_list()) {
+    const auto name = esc::scan_family_name(part.family);
+    std::printf("0x%02X %.*s variant %u\n", part.address, static_cast<int>(name.size()),
+                name.data(), part.variant);
+  }
+}
+```
+
+| Address | Plan | Result on this bus |
+| :--- | :--- | :--- |
+| 0x23, 0x38 | `NotIdentifiable` | not touched |
+| 0x36 | `Reserved` | not touched |
+| 0x3C | not in the table | not touched |
+| 0x40, 0x41, 0x46, 0x52, 0x53, 0x59, 0x5D, 0x62, 0x76, 0x77 | `HazardPossible` | not touched |
+| 0x44, 0x45 | `identify_0x44()`, `identify_0x45()` | `NoAnswer` |
+| 0x47 | `identify_bosch()` | `NoAnswer` |
+| 0x61 | `Scd30::identify()` | `NoAnswer` |
+| 0x69 | `identify_sensirion_0x69()`, SEN5x first | SPS30 found with serial and firmware |
+| 0x6B | `Sen6x::identify()` | SEN63C found with serial and firmware |
+
+`I2cScanIo` has one optional callback, `probe`, which sends the address with the write bit and nothing else. An address that NACKs it gets no other traffic. That is the SMBus Quick Command (SMBus 3.3, 6.5.1), and some SMBus devices take it as a command to switch something on or off. Leave `probe` empty when the bus may hold one.
+
+`ScanOutcome` says what each step learned. `Found` and `Confirmed` add a part to the report. `Unconfirmed` is a declared LTR553 with no `probe`, which nothing can check. `Conflict` is a part that names another family or member than the board declared, and the report keeps what the part said. `Ambiguous` is a Bosch part whose id registers name two families, and declaring the family settles it. `NoAnswer`, `Unrecognized` and `Resolved` add nothing. A variant of 0 means the member is not known, as for an SGP40 or SGP41, which give no product id.
+
+What the planner does not know.
+
+- Any part not in its table. A board with such a part must reserve its address. The planner never proves an address is free.
+- Whether a hazard is really absent. That is the board's promise.
+- A SEN6x stopped by the warm-boot prepare. Its stop time is in `sen6x_stopped_ms`, and the board's own `Sen6x` must not start a SEN63C, a SEN69C or an unknown member until `Sen6x::kCo2ConditioningMs` after it.
+- Nothing here has run on hardware. The tests use models written from the family headers.
+
 ### Module columns
 
 `resolve()` takes a module's `kColumns` and any table whose rows have a `name`, and gives each column's index at build time. A column missing from the table stops the build with `module_column_missing_from_board_fields` in the diagnostic.
@@ -503,9 +583,11 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Bmp3xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast` |
 | `Bmp5xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast`, `NotStandby`, `UnknownRevision` |
 | `BoschIdentifyError` | `IoUnset`, `ReadFailed`, `UnknownChipId`, `Ambiguous`, `UnknownVariant`, `InvalidAddress`, `UnknownRevision` |
+| `ScanPlanError` | `AddressOutOfRange`, `DeclaredOutsideFamily`, `DeclaredTwice`, `DeclaredReserved`, `DeclaredExcluded`, `VariantInvalid`, `VariantRequired`, `PreferenceInvalid` |
+| `ScanRunError` | `IoUnset` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
-`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name`, `sht4x_error_name`, `sht3x_error_name`, `sht2x_error_name`, `hdc1080_error_name`, `aht2x_error_name`, `climate_identify_error_name`, `bme280_error_name`, `bme68x_error_name`, `bmp3xx_error_name`, `bmp5xx_error_name`, `bosch_identify_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `scd4x_error_name`, `scd30_error_name`, `senseair_s8_error_name`, `mhz19_error_name`, `ltr553_error_name`, `max17048_error_name`, `sht4x_error_name`, `sht3x_error_name`, `sht2x_error_name`, `hdc1080_error_name`, `aht2x_error_name`, `climate_identify_error_name`, `bme280_error_name`, `bme68x_error_name`, `bmp3xx_error_name`, `bmp5xx_error_name`, `bosch_identify_error_name`, `scan_plan_error_name`, `scan_run_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
 
 ## Migrating from the OpenSensor firmware headers
 
