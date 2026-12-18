@@ -133,7 +133,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         endfunction()
         foreach(esc_test IN ITEMS test_pms_frame test_pms_status test_sen6x
                 test_sps30 test_sen5x test_sensirion_0x69 test_ltr553
-                test_max17048 test_module test_headers)
+                test_max17048 test_sgp4x test_sfa30 test_ens160 test_module
+                test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -171,6 +172,15 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(sen5x_short_word
             "span<const unsigned char, 3>")
         embedded_sensor_codecs_refused(sen5x_long_text "decode_text")
+        embedded_sensor_codecs_refused(sgp4x_dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(sfa30_dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(ens160_dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(sgp4x_short_reply "decode_words")
+        embedded_sensor_codecs_refused(ens160_short_values "decode_values")
+        # GCC and clang both say "constraints not satisfied" for a failed
+        # requires clause.
+        embedded_sensor_codecs_refused(sfa30_uart_oversize
+            "constraints not satisfied")
         embedded_sensor_codecs_refused(rename_unknown_column
             "module_rename_column_unknown")
         embedded_sensor_codecs_refused(rename_unselected_column

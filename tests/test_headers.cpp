@@ -2,6 +2,7 @@
 // with -fno-exceptions and -fno-rtti (see CMakeLists.txt). Nothing here may
 // need exceptions, RTTI or the heap.
 
+#include "embedded_sensor_codecs/ens160.h"
 #include "embedded_sensor_codecs/ltr553.h"
 #include "embedded_sensor_codecs/max17048.h"
 #include "embedded_sensor_codecs/module.h"
@@ -11,6 +12,8 @@
 #include "embedded_sensor_codecs/sen6x.h"
 #include "embedded_sensor_codecs/sensirion_0x69.h"
 #include "embedded_sensor_codecs/sensirion_crc.h"
+#include "embedded_sensor_codecs/sfa30.h"
+#include "embedded_sensor_codecs/sgp4x.h"
 #include "embedded_sensor_codecs/sps30.h"
 #include "embedded_sensor_codecs/version.h"
 
@@ -35,8 +38,15 @@ static_assert(*codecs::Sen5x::decode_measured_values(
 static_assert(codecs::classify_sps30_product_type("00080000").has_value());
 static_assert(codecs::plantower::classify({.present = true}, 0) ==
               codecs::plantower::Reading::Valid);
+static_assert(*codecs::Sgp4x::decode_sgp41({1, 2}).nox_raw_ticks == 2);
+static_assert(*codecs::Sfa30::decode_values({5, 100, 200}).hcho_ppb == 1.0f);
+static_assert(*codecs::Ens160::decode_values(std::array<std::uint8_t, 6>{
+                   0x00, 0x01, 0x00, 0x00, 0x90, 0x01})
+                   .eco2_ppm == 400);
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};
-  return parser.push(0x42).has_value() ? 1 : 0;
+  codecs::Sfa30UartParser shdlc;
+  return parser.push(0x42).has_value() || shdlc.push(0x7E).has_value() ? 1
+                                                                       : 0;
 }
