@@ -76,8 +76,8 @@ enum class [[nodiscard]] Sgp4xError : std::uint8_t {
   ReadNack = 3,  // the response read failed or came back short
   Crc = 4,       // a received word failed its CRC-8
   // The SGP40 and SGP41 report no product id, and no variant was given to
-  // the driver. identify() returns it after a good serial number read, and a
-  // measurement returns it with no bus traffic.
+  // the driver. A measurement, conditioning or self test returns it with no
+  // bus traffic. identify() does not, see Sgp4xIdentity.
   VariantUndeclared = 5,
   // The command does not exist on the declared variant, no bus traffic.
   Unsupported = 6,
@@ -225,10 +225,14 @@ sgp4x_compensation(float relative_humidity_percent,
 }
 
 // What identify() found. The SGP40 and SGP41 report no product id (SGP40
-// section 3.4, SGP41 section 3.5 and both table 8), so `variant` is always
-// the one the board declared and `variant_from_device` is always false.
+// section 3.4, SGP41 section 3.5 and both table 8), so `variant` is the one
+// the board declared, empty when none was declared, never a guess, and
+// `variant_from_device` is always false. The serial number is filled either
+// way, because it is provenance a probe should not have to read twice. An
+// error-only enum cannot carry it, so an empty variant takes the place of
+// the distinct error other families return for a part they cannot name.
 struct Sgp4xIdentity {
-  Sgp4xVariant variant = Sgp4xVariant::Sgp40;
+  std::optional<Sgp4xVariant> variant;
   // 48-bit serial number, the three words most significant first (SGP40
   // table 16, SGP41 table 18).
   std::uint64_t serial = 0;
@@ -277,8 +281,9 @@ public:
   static constexpr Sgp4xCommand kGetSerialNumber{
       .id = 0x3682, .max_ms = 1, .reply_words = 3};
 
-  // `variant` is the member the board declares. Without it identify() and
-  // the measurements return VariantUndeclared, see Sgp4xIdentity.
+  // `variant` is the member the board declares. Without it the measurements
+  // return VariantUndeclared and identify() leaves the variant empty, see
+  // Sgp4xIdentity.
   explicit constexpr Sgp4x(
       const Sgp4xIo &io,
       std::optional<Sgp4xVariant> variant = std::nullopt) noexcept
@@ -286,9 +291,9 @@ public:
 
   // Reads the serial number only, one write of 0x3682 and one 9-byte read.
   // It needs idle mode (SGP40 3.4, SGP41 3.5) and touches no setting. The
-  // devices report no product id, so a good read returns VariantUndeclared
-  // when the driver was built without a variant, never a guess. Then call
-  // serial_number() for the serial.
+  // devices report no product id, so the identity carries the declared
+  // variant, or none when the driver was built without one, and the serial
+  // in both cases.
   //
   // Other devices at 0x59. An AW9523B GPIO expander strapped to 0x59 takes
   // the write as register 0x36 with data 0x82. Its register list (AW9523B
@@ -300,11 +305,10 @@ public:
     if (!serial)
       return std::unexpected(serial.error());
     const auto layout = declared_layout();
-    if (!layout)
-      return std::unexpected(Sgp4xError::VariantUndeclared);
-    return Sgp4xIdentity{.variant = layout->variant,
-                         .serial = *serial,
-                         .variant_from_device = false};
+    return Sgp4xIdentity{
+        .variant = layout ? std::optional{layout->variant} : std::nullopt,
+        .serial = *serial,
+        .variant_from_device = false};
   }
 
   // 48-bit serial number, idle mode only (SGP40 3.4, SGP41 3.5).

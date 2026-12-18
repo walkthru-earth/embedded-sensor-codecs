@@ -126,22 +126,34 @@ void identify_at_each_address() {
     CHECK(identity.has_value());
     CHECK(identity->variant == Ens160Variant::Ens160);
     CHECK(identity->part_id == 0x0160);
-    // One read of PART_ID and nothing written.
-    CHECK(bus.reads.size() == 1 && bus.reads[0].first == 0x00 &&
-          bus.reads[0].second == 2);
+    // PART_ID as two one-byte reads, LSB first, and nothing written.
+    CHECK((bus.reads == std::vector<std::pair<std::uint8_t, std::size_t>>{
+                            {0x00, 1}, {0x01, 1}}));
     CHECK(bus.writes.empty());
   }
 }
 
 void identify_refuses_other_parts() {
   {
-    // An ADXL345 at 0x53 answers 0xE5 at register 0x00.
+    // An ADXL345 at 0x53 answers 0xE5 at register 0x00. Its register 0x01
+    // is "Reserved, do not access" (ADXL345 Rev. G table 19), so identify
+    // stops after the one-byte read and never reads 0x01.
     FakeBus bus;
     bus.address = 0x53;
     bus.registers[0x00] = 0xE5;
     bus.registers[0x01] = 0x00;
     Ens160 sensor(bus.io(), 0x53);
     CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK((bus.reads ==
+           std::vector<std::pair<std::uint8_t, std::size_t>>{{0x00, 1}}));
+  }
+  {
+    // LSB 0x60 with another MSB. Both bytes read, then refused.
+    FakeBus bus;
+    bus.registers[0x01] = 0x02;
+    Ens160 sensor(bus.io());
+    CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(bus.reads.size() == 2);
   }
   {
     // The ENS161 reports 0x0161. This header does not cover it.
@@ -149,6 +161,7 @@ void identify_refuses_other_parts() {
     bus.registers[0x00] = 0x61;
     Ens160 sensor(bus.io());
     CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(bus.reads.size() == 1);
   }
   {
     // Byte order matters. 0x6001 is not the part.
@@ -157,6 +170,25 @@ void identify_refuses_other_parts() {
     bus.registers[0x01] = 0x60;
     Ens160 sensor(bus.io());
     CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(bus.reads.size() == 1);
+  }
+  {
+    // A read that fails on the MSB.
+    struct FailSecond {
+      int reads = 0;
+      static bool read(void *context, std::uint8_t, std::uint8_t reg,
+                       std::span<std::uint8_t> data) {
+        auto &self = *static_cast<FailSecond *>(context);
+        ++self.reads;
+        if (reg != 0x00)
+          return false;
+        data[0] = 0x60;
+        return true;
+      }
+    } fail;
+    Ens160 sensor(Ens160Io{.context = &fail, .read = FailSecond::read});
+    CHECK(sensor.identify().error() == Ens160Error::ReadFailed);
+    CHECK(fail.reads == 2);
   }
   {
     // An address outside kAddresses sends nothing.

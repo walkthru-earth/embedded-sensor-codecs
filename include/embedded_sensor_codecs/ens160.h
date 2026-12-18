@@ -14,7 +14,9 @@
 // gives address 0x52, high gives 0x53. Standard, fast and fast mode plus, up
 // to 1 MHz. One register address byte, then data with auto increment on
 // read and write (14.1.1). Multi-byte registers are little endian (16.1).
-// No general call, software reset or device ID on the I2C side.
+// The optional I2C bus features general call, software reset and the I2C
+// Device ID read are not supported (14.1.1). The part number is in the
+// PART_ID register instead.
 //
 // DATA_MISR (0x38, 16.2.14) is not used. The sample code in the datasheet
 // tests `misr&0x80==0`, which C parses as `misr & (0x80 == 0)`, so the
@@ -295,22 +297,31 @@ public:
                             std::uint8_t address = kAddresses[0]) noexcept
       : io_(io), address_(address) {}
 
-  // Reads PART_ID only, one transaction that writes register address 0x00
-  // and reads 2 bytes. It touches no setting. In deep sleep the chip has
-  // limited functionality and is documented only to respond to an OPMODE
-  // write (16.2.2), so whether PART_ID reads there is not stated.
+  // Reads PART_ID only and touches no setting. First one byte at 0x00, the
+  // PART_ID LSB. Anything but 0x60 returns UnknownPartId at once, so a part
+  // that is not an ENS160 sees only that one-byte read. Only after 0x60 does
+  // it read one byte at 0x01, the MSB, and want 0x01. In deep sleep the chip
+  // has limited functionality and is documented only to respond to an
+  // OPMODE write (16.2.2), so whether PART_ID reads there is not stated.
   //
   // Other devices at 0x52 and 0x53. An ADXL343 or ADXL345 accelerometer at
-  // 0x53 returns its read only DEVID, 0xE5, and one more byte (ADXL345
-  // datasheet Rev. 0, register map). Serial EEPROMs and FRAMs at 0x50 to
-  // 0x57, such as the MB85RC series, take the 0x00 byte as all or part of a
-  // memory address and return two memory bytes. No data byte follows, so
-  // nothing is written, but that was not checked against their datasheets.
-  // The LTR390 UV sensor at 0x53, the Wii Nunchuck at 0x52 and seesaw
-  // boards at 0x50 to 0x53 were not checked.
+  // 0x53 answers the first read with its read only DEVID, 0xE5, so its
+  // register 0x01 is never read. ADXL345 datasheet Rev. G, table 19, marks
+  // 0x01 to 0x1C "Reserved, do not access", which is why PART_ID is not read
+  // in one two-byte transaction with auto increment. Serial EEPROMs and
+  // FRAMs at 0x50 to 0x57, such as the MB85RC series, take the 0x00 byte as
+  // all or part of a memory address and return one memory byte. No data
+  // byte follows, so nothing is written, but that was not checked against
+  // their datasheets. The LTR390 UV sensor at 0x53, the Wii Nunchuck at 0x52
+  // and seesaw boards at 0x50 to 0x53 were not checked.
   [[nodiscard]] std::expected<Ens160Identity, Ens160Error> identify() noexcept {
     std::array<std::uint8_t, 2> bytes{};
-    if (const auto ok = read_reg(kRegPartId, bytes); !ok)
+    if (const auto ok = read_reg(kRegPartId, std::span{bytes}.first<1>()); !ok)
+      return std::unexpected(ok.error());
+    if (bytes[0] != static_cast<std::uint8_t>(kPartId & 0xFFu))
+      return std::unexpected(Ens160Error::UnknownPartId);
+    if (const auto ok = read_reg(kRegPartId + 1, std::span{bytes}.last<1>());
+        !ok)
       return std::unexpected(ok.error());
     const std::uint16_t part = decode_part_id(bytes);
     if (part != kPartId)

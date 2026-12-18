@@ -176,6 +176,22 @@ void uart_acks_and_states() {
         Sfa30Error::WrongCommand);
   CHECK(Sfa30Uart::decode_marking(frames[1]).error() ==
         Sfa30Error::WrongCommand);
+  // The slave address is always 0 (4.2). Not in the datasheet, the values
+  // reply with address 1, checksum ~(0x01 + 0x1E5) = ~0xE6 = 0x19.
+  Sfa30UartParser other;
+  Bytes from_one = kValuesReply;
+  from_one[1] = 0x01;
+  from_one[12] = 0x19;
+  const auto addressed = feed(other, from_one);
+  CHECK(addressed.size() == 1 && addressed[0].address == 1);
+  CHECK(Sfa30Uart::decode_values(addressed[0]).error() ==
+        Sfa30Error::WrongAddress);
+  Sfa30UartFrame ack_from_one = frames[0];
+  ack_from_one.address = 1;
+  CHECK(Sfa30Uart::check_ack(ack_from_one, Sfa30Uart::kStartMeasurement)
+            .error() == Sfa30Error::WrongAddress);
+  CHECK(std::strcmp(codecs::sfa30_error_name(Sfa30Error::WrongAddress),
+                    "wrong-address") == 0);
 
   // The error flag with the no data code is a device error.
   Sfa30UartFrame flagged = frames[3];

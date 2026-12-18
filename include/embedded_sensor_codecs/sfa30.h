@@ -12,9 +12,11 @@
 //
 // Interface select (datasheet 2.5, I2C note 1). SEL floating or high selects
 // UART. SEL pulled to GND before or at power up selects I2C. That wiring is
-// the caller's. Sensirion recommends UART for cables longer than 20 cm, and
-// calls the I2C interface preliminary, for R&D only, subject to change and
-// only lightly tested (I2C note section 1).
+// the caller's. The datasheet recommends UART for cables longer than 20 cm
+// (2.5). The I2C note asks for I2C cables as short as possible, under 10 cm,
+// or well shielded, and recommends UART whenever possible (I2C note section
+// 1). It also calls the I2C interface preliminary, for R&D only, subject to
+// change and only lightly tested.
 //
 // I2C (I2C note 2). Address 0x5D, standard mode up to 100 kHz. A command is
 // a 16-bit id sent MSB first with no CRC. Every data word is two bytes, MSB
@@ -82,6 +84,9 @@ enum class [[nodiscard]] Sfa30Error : std::uint8_t {
   // UART state 0x20, no measurement data yet (datasheet table 11 and 4.3.3).
   NoData = 8,
   BadLength = 9, // a UART reply with a data length the command never sends
+  // A UART reply from a slave address other than 0. The SFA30 address is
+  // always 0 (datasheet 4.2).
+  WrongAddress = 10,
 };
 
 [[nodiscard]] constexpr const char *
@@ -105,6 +110,8 @@ sfa30_error_name(Sfa30Error error) noexcept {
     return "no-data";
   case Sfa30Error::BadLength:
     return "bad-length";
+  case Sfa30Error::WrongAddress:
+    return "wrong-address";
   }
   return "unknown";
 }
@@ -252,10 +259,11 @@ public:
   // DocID027083 Rev 6 section 8 ends at 0x33, LPS25HB DocID027112 Rev 4
   // section 7 ends at 0x3A), and both say an unlisted address must not be
   // accessed and that writing a reserved register may cause permanent
-  // damage. Do not call identify() on a bus where one of those, or the
-  // LPS33HW and LPS35HW of the same family, may sit at 0x5D. MPR121 touch
-  // controllers and GT911 touch controllers can also use 0x5D, and their
-  // datasheets were not checked.
+  // damage. Never call identify() on a bus where any ST LPS barometer may
+  // sit at 0x5D. These parts strap to 0x5C or 0x5D. Only the LPS22HB and
+  // LPS25HB were checked, and other LPS parts are assumed to share the
+  // hazard. MPR121 touch controllers and GT911 touch controllers can also
+  // use 0x5D, and their datasheets were not checked.
   [[nodiscard]] std::expected<Sfa30Identity, Sfa30Error> identify() noexcept {
     const auto marking = device_marking();
     if (!marking)
@@ -551,6 +559,8 @@ public:
 private:
   [[nodiscard]] static constexpr std::expected<void, Sfa30Error>
   check_reply(const Sfa30UartFrame &frame, std::uint8_t command) noexcept {
+    if (frame.address != kSlaveAddress)
+      return std::unexpected(Sfa30Error::WrongAddress);
     if (frame.command != command)
       return std::unexpected(Sfa30Error::WrongCommand);
     if (frame.state == kCodeNoData)

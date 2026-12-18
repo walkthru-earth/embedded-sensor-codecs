@@ -197,7 +197,7 @@ void identify_each_variant() {
     bus.reply({0x0000, 0x0402, 0x5D1F});
     const auto identity = sensor.identify();
     CHECK(identity.has_value());
-    CHECK(identity->variant == variant);
+    CHECK(identity->variant.has_value() && *identity->variant == variant);
     CHECK(identity->serial == 0x04025D1Fu);
     CHECK(!identity->variant_from_device);
     // One read only transaction, get serial number, then 1 ms.
@@ -208,12 +208,16 @@ void identify_each_variant() {
 }
 
 void identify_without_variant() {
+  // No variant is guessed, and the serial still comes back from one read.
   FakeBus bus;
   Sgp4x sensor(bus.io());
   bus.reply({0x0001, 0x0002, 0x0003});
   const auto identity = sensor.identify();
-  CHECK(!identity && identity.error() == Sgp4xError::VariantUndeclared);
-  CHECK(bus.writes.size() == 1);
+  CHECK(identity.has_value());
+  CHECK(!identity->variant.has_value());
+  CHECK(identity->serial == 0x000100020003ull);
+  CHECK(!identity->variant_from_device);
+  CHECK(bus.writes.size() == 1 && bus.reads == 1);
   bus.reply({0x0001, 0x0002, 0x0003});
   const auto serial = sensor.serial_number();
   CHECK(serial && *serial == 0x000100020003ull);
@@ -222,7 +226,7 @@ void identify_without_variant() {
   Sgp4x unknown(other.io(), static_cast<Sgp4xVariant>(0));
   other.reply({0x0001, 0x0002, 0x0003});
   const auto none = unknown.identify();
-  CHECK(!none && none.error() == Sgp4xError::VariantUndeclared);
+  CHECK(none && !none->variant.has_value() && none->serial == 0x000100020003ull);
   // Measurements need a variant and send nothing without one.
   FakeBus quiet;
   Sgp4x undeclared(quiet.io());

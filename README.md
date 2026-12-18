@@ -200,7 +200,7 @@ if (!answer) {
 
 ### Gas sensors
 
-The SGP40 and SGP41 share address 0x59 and the serial number command, and neither datasheet documents a read that tells them apart. Name the part you fitted. `identify()` then reads the serial number and returns `VariantUndeclared` when no part was named.
+The SGP40 and SGP41 share address 0x59 and the serial number command, and neither datasheet documents a read that tells them apart. Name the part you fitted. `identify()` reads the serial number and returns it with the variant you named, or with an empty variant when you named none. It never guesses. Measurements return `VariantUndeclared` until a part is named.
 
 ```cpp
 #include <embedded_sensor_codecs/sgp4x.h>
@@ -220,7 +220,7 @@ void sample_voc(float rh_percent, float t_c) {
 
 **The VOC Index and NOx Index are out of scope.** Sensirion computes them from the raw ticks with its Gas Index Algorithm, which is separately licensed vendor code. This library does not contain, copy or reimplement it and outputs raw ticks only. Feed the ticks to Sensirion's algorithm under its own license if you need an index.
 
-The SFA30 speaks I2C at 0x5D when SEL is tied to GND, and UART otherwise. Over UART, send the bytes of a request and push every received byte into one parser.
+The SFA30 speaks I2C at 0x5D when SEL is tied to GND, and UART otherwise. The datasheet recommends UART for cables longer than 20 cm, and the I2C note asks for I2C cables under 10 cm or well shielded. Over UART, send the bytes of a request and push every received byte into one parser.
 
 ```cpp
 #include <embedded_sensor_codecs/sfa30.h>
@@ -276,7 +276,11 @@ Warm-up and conditioning times, all from the datasheets and named in the headers
 | SFA30 | First result after 0.5 s, formaldehyde 0 for the first 10 s | `Sfa30::kFirstResultMs`, `Sfa30::kHchoSuppressedMs` |
 | ENS160 | Warm-up 3 min after each power on, initial start-up 1 h in the sensor's life | `Ens160::kWarmUpS`, `Ens160::kInitialStartUpS` |
 
-Each `identify()` comment says what its one transaction does to other parts that use the same address, and which parts were not checked. The SGP4x serial number command writes 0x82 to a reserved register of an AW9523B at 0x59. The SFA30 marking command writes to an address past the register map of an LPS22HB or LPS25HB at 0x5D. The ENS160 PART_ID read only reads, and an ADXL345 at 0x53 answers with its DEVID.
+Each `identify()` comment says what its transactions do to other parts that use the same address, and which parts were not checked.
+
+- The SGP4x serial number command writes 0x82 to a reserved register of an AW9523B at 0x59. Do not run it where an AW9523B may sit at 0x59.
+- The SFA30 marking command writes to an address past the register map of an ST LPS barometer at 0x5D, and ST says such a write may cause permanent damage. **Never run SFA30 `identify()` on a bus where any ST LPS barometer may sit at 0x5D.** These parts strap to 0x5C or 0x5D. Only the LPS22HB and LPS25HB were checked.
+- The ENS160 identify only reads. It reads the PART_ID LSB alone first and stops unless it is 0x60. An ADXL345 at 0x53 answers 0xE5, so its register 0x01, which ADXL345 Rev. G table 19 says must not be accessed, is never read.
 
 ### Module columns
 
@@ -315,7 +319,7 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Sen5xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct`, `NotSupported` |
 | `Sensirion0x69Error` | `IoUnset`, `NoAnswer`, `Unrecognized` |
 | `Sgp4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `VariantUndeclared`, `Unsupported`, `OutOfRange`, `UnexpectedReply` |
-| `Sfa30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `WrongCommand`, `DeviceError`, `NoData`, `BadLength` |
+| `Sfa30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `WrongCommand`, `DeviceError`, `NoData`, `BadLength`, `WrongAddress` |
 | `Ens160Error` | `IoUnset`, `ReadFailed`, `WriteFailed`, `UnknownPartId`, `BadAddress`, `OutOfRange`, `NotReady` |
 | `Ltr553Error` | `IoUnset`, `IdReadFailed`, `WrongId`, `WriteFailed` |
 | `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
