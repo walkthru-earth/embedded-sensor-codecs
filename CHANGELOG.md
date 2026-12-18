@@ -5,12 +5,7 @@ All notable changes to this project are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The public API is the headers in
 `include/embedded_sensor_codecs/`.
 
-<!-- Not tagged yet. At release, replace Unreleased with the date and point
-the link below at the tag. -->
-
-## [1.0.0] - Unreleased
-
-Not tagged yet. The owner decides the tag.
+## [1.0.0] - 2026-12-18
 
 ### Added
 
@@ -42,4 +37,4 @@ Not tagged yet. The owner decides the tag.
   firmware host tests, plus negative compiles, and an ESP-IDF 6.1.1 build of
   `examples/basic` for ESP32-S3 in CI.
 
-[1.0.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/commits/main
+[1.0.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/releases/tag/v1.0.0
