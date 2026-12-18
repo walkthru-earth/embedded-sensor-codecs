@@ -132,7 +132,7 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             add_test(NAME ${name} COMMAND ${name})
         endfunction()
         foreach(esc_test IN ITEMS test_pms_frame test_pms_status test_sen6x
-                test_ltr553 test_max17048 test_module test_headers)
+                test_sps30 test_ltr553 test_max17048 test_module test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -164,5 +164,15 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "module_column_missing_from_board_fields")
         embedded_sensor_codecs_refused(dropped_result "nodiscard")
         embedded_sensor_codecs_refused(short_crc_word "sen6x_crc8")
+        embedded_sensor_codecs_refused(rename_unknown_column
+            "module_rename_column_unknown")
+        embedded_sensor_codecs_refused(rename_unselected_column
+            "module_rename_column_not_selected")
+        embedded_sensor_codecs_refused(rename_repeated_column
+            "module_rename_column_repeated")
+        # GCC and clang both print the static_assert message after
+        # "static assertion failed" on one line.
+        embedded_sensor_codecs_refused(overlapping_slots
+            "static assertion failed.*two modules write one board column")
     endif()
 endif()

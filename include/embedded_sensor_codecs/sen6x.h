@@ -14,6 +14,7 @@
 // and the other variants use different layouts and get their own decode when
 // a consumer needs one, never a shared one.
 
+#include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/version.h"
 
 #include <array>
@@ -77,18 +78,11 @@ sen6x_error_name(Sen6xError error) noexcept {
   return "unknown";
 }
 
-// CRC-8 of one data word, datasheet 4.6. crc({0xBE, 0xEF}) is 0x92.
+// CRC-8 of one data word, datasheet 4.6. crc({0xBE, 0xEF}) is 0x92. Kept
+// for existing callers. It is sensirion_crc8 from sensirion_crc.h.
 [[nodiscard]] constexpr std::uint8_t
 sen6x_crc8(std::span<const std::uint8_t, 2> word) noexcept {
-  std::uint8_t crc = 0xFF;
-  for (const std::uint8_t byte : word) {
-    crc = static_cast<std::uint8_t>(crc ^ byte);
-    for (int bit = 0; bit < 8; ++bit) {
-      crc = (crc & 0x80u) != 0 ? static_cast<std::uint8_t>((crc << 1) ^ 0x31u)
-                               : static_cast<std::uint8_t>(crc << 1);
-    }
-  }
-  return crc;
+  return sensirion_crc8(word);
 }
 
 // One command id and its execution time from datasheet table 27.
