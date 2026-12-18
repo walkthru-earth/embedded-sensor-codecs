@@ -37,7 +37,10 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `sps30.h` | Sensirion SPS30 | I2C driver for every command of datasheet table 8 with its execution time, measured values in the IEEE754 float format with a non-finite value left empty, device status bits, auto cleaning interval, identity text, sleep and the two-write wake-up. `identify()` checks the product type and reads serial and version, `Sps30Variant` and `sps30_capabilities()` describe the one member |
 | `sen5x.h` | Sensirion SEN50, SEN54, SEN55 | I2C driver for the SEN5x family. `identify()` names the member from its published product name, or reports the family with no member for an unpublished one. One descriptor per member gates every command, and a command the member does not list returns `NotSupported` with no bus traffic. Measured values (PM, RH, T, VOC and NOx index) with the members' unmeasured fields left empty, number concentrations and typical particle size (0x0413), raw RH, T, VOC and NOx signals (0x03D2), device status bits, start, RHT and gas only start, stop, data ready, fan cleaning, auto cleaning interval and reset. `sen5x_capabilities()` says which quantities each member fills |
 | `sensirion_0x69.h` | SPS30 or SEN5x at 0x69 | `identify_sensirion_0x69()` tells which of the two answers at their shared address, in at most two read-only command and read pairs, and never guesses. A board that knows its sensor asks that family first |
-| `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h`, `sps30.h` and `sen5x.h` |
+| `sgp4x.h` | Sensirion SGP40, SGP41 | I2C driver for raw VOC ticks (SGP40) and raw VOC and NOx ticks (SGP41) with humidity and temperature compensation inputs, SGP41 conditioning, self test, heater off and the 48-bit serial number. The VOC and NOx Index are out of scope, see below |
+| `sfa30.h` | Sensirion SFA30 | Formaldehyde, humidity and temperature over I2C, and over UART with SHDLC frame encoders and a streaming parser with checksum and framing counters. Device marking as identity |
+| `ens160.h` | ScioSense ENS160 | I2C register driver at 0x52 or 0x53 for the UBA AQI, TVOC and eCO2 with the status and validity flags, compensation inputs and readback, raw resistances, operating mode and firmware version |
+| `sensirion_crc.h` | Sensirion I2C sensors | `sensirion_crc8`, the CRC-8 after every data word, shared by `sen6x.h`, `sps30.h`, `sen5x.h`, `sgp4x.h` and `sfa30.h` |
 | `ltr553.h` | Lite-On LTR-553ALS-WA | Setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
 | `module.h` | OpenSensor sensor modules | `InitErrorCode`, `init_error()`, `resolve()`, which maps a module's column names to your column table at build time, `Rename` for a board column name, and `slots_disjoint()`, which proves no two modules write one column |
@@ -195,6 +198,86 @@ if (!answer) {
 
 `wake_up()` sends the wake-up command twice in a row, the sequence the datasheet allows when the bus driver cannot send a bare start and stop. The first write may NACK while the interface is still off, and only the second must be acknowledged.
 
+### Gas sensors
+
+The SGP40 and SGP41 share address 0x59 and the serial number command, and neither datasheet documents a read that tells them apart. Name the part you fitted. `identify()` then reads the serial number and returns `VariantUndeclared` when no part was named.
+
+```cpp
+#include <embedded_sensor_codecs/sgp4x.h>
+
+esc::Sgp4x voc{{.context = my_bus, .write = sen_write, .read = sen_read, .delay_ms = sen_delay},
+               esc::Sgp4xVariant::Sgp41};
+
+// Every second. For the first 10 s after power up, send conditioning instead.
+void sample_voc(float rh_percent, float t_c) {
+  const auto compensation = esc::sgp4x_compensation(rh_percent, t_c).value_or(esc::Sgp4xCompensation{});
+  const auto values = voc.measure(compensation);
+  if (!values) return;
+  const std::uint16_t voc_ticks = *values->voc_raw_ticks;
+  const std::uint16_t nox_ticks = values->nox_raw_ticks.value_or(0);
+}
+```
+
+**The VOC Index and NOx Index are out of scope.** Sensirion computes them from the raw ticks with its Gas Index Algorithm, which is separately licensed vendor code. This library does not contain, copy or reimplement it and outputs raw ticks only. Feed the ticks to Sensirion's algorithm under its own license if you need an index.
+
+The SFA30 speaks I2C at 0x5D when SEL is tied to GND, and UART otherwise. Over UART, send the bytes of a request and push every received byte into one parser.
+
+```cpp
+#include <embedded_sensor_codecs/sfa30.h>
+
+esc::Sfa30UartParser shdlc;
+
+void start_hcho() {
+  const auto request = esc::Sfa30Uart::start_measurement();
+  my_uart_write(request.view());
+}
+
+void on_uart_byte(std::uint8_t byte) {
+  const auto frame = shdlc.push(byte);
+  if (!frame || frame->command != esc::Sfa30Uart::kReadMeasuredValues) return;
+  const auto values = esc::Sfa30Uart::decode_values(*frame);
+  if (!values) return; // NoData before the first result
+  const float hcho = values->hcho_ppb.value_or(NAN);
+}
+```
+
+The SFA30 reports 0 ppb formaldehyde for the first 10 s after power up (`Sfa30::kHchoSuppressedMs`). That is a value, not an empty field, so drop it in your own policy if you need to.
+
+The ENS160 takes register callbacks like the MAX17048, with `Ens160Io`, and the address its ADDR pin selects.
+
+```cpp
+#include <embedded_sensor_codecs/ens160.h>
+
+esc::Ens160 gas{{.context = my_bus, .read = reg_read, .write = reg_write}, 0x53};
+
+void start_gas() {
+  if (!gas.identify()) return;
+  (void)gas.set_opmode(esc::Ens160Opmode::Standard);
+}
+
+void sample_gas(float t_c, float rh_percent) {
+  if (const auto bytes = esc::ens160_compensation(t_c, rh_percent))
+    (void)gas.write_compensation(*bytes);
+  const auto values = gas.read_values();
+  if (!values || !values->status.new_data()) return;
+  // Empty fields when the validity flag says invalid output.
+  const bool settled = values->status.validity() == esc::Ens160Validity::Normal;
+}
+```
+
+Warm-up and conditioning times, all from the datasheets and named in the headers.
+
+| Part | Time | Constant |
+| :--- | :--- | :--- |
+| SGP40, SGP41 | Discard the first raw value when no Gas Index Algorithm runs | `Sgp4x::kDiscardFirstSamples` |
+| SGP40 | Specifications met within 1 h of switch-on | `Sgp4x::kSgp40SpecS` |
+| SGP41 | Conditioning 10 s after power up, never longer | `Sgp4x::kSgp41ConditioningS` |
+| SGP41 | SRAW_VOC within 1 h, SRAW_NOX within 7 days, VOC Index 1.5 h, NOx Index 6 h | `Sgp4x::kSgp41VocRawSpecS` and the others |
+| SFA30 | First result after 0.5 s, formaldehyde 0 for the first 10 s | `Sfa30::kFirstResultMs`, `Sfa30::kHchoSuppressedMs` |
+| ENS160 | Warm-up 3 min after each power on, initial start-up 1 h in the sensor's life | `Ens160::kWarmUpS`, `Ens160::kInitialStartUpS` |
+
+Each `identify()` comment says what its one transaction does to other parts that use the same address, and which parts were not checked. The SGP4x serial number command writes 0x82 to a reserved register of an AW9523B at 0x59. The SFA30 marking command writes to an address past the register map of an LPS22HB or LPS25HB at 0x5D. The ENS160 PART_ID read only reads, and an ADXL345 at 0x53 answers with its DEVID.
+
 ### Module columns
 
 `resolve()` takes a module's `kColumns` and any table whose rows have a `name`, and gives each column's index at build time. A column missing from the table stops the build with `module_column_missing_from_board_fields` in the diagnostic.
@@ -231,11 +314,14 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Sps30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct` |
 | `Sen5xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct`, `NotSupported` |
 | `Sensirion0x69Error` | `IoUnset`, `NoAnswer`, `Unrecognized` |
+| `Sgp4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `VariantUndeclared`, `Unsupported`, `OutOfRange`, `UnexpectedReply` |
+| `Sfa30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `WrongCommand`, `DeviceError`, `NoData`, `BadLength` |
+| `Ens160Error` | `IoUnset`, `ReadFailed`, `WriteFailed`, `UnknownPartId`, `BadAddress`, `OutOfRange`, `NotReady` |
 | `Ltr553Error` | `IoUnset`, `IdReadFailed`, `WrongId`, `WriteFailed` |
 | `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
 | `InitErrorCode` | The value of any module's own `InitError`, through `init_error()` |
 
-`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
+`sen6x_error_name`, `sps30_error_name`, `sen5x_error_name`, `sensirion_0x69_error_name`, `sgp4x_error_name`, `sfa30_error_name`, `ens160_error_name`, `ltr553_error_name`, `max17048_error_name` and `clear_result_name` return short words such as `"write-nack"`, safe for `%s`.
 
 ## Migrating from the OpenSensor firmware headers
 
@@ -272,7 +358,7 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity, a CRC word of the wrong size and a string reply over 16 words, and check the diagnostic names the reason.
+The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words and an SFA30 UART payload over 255 bytes, and check the diagnostic names the reason.
 
 ## License and attribution
 

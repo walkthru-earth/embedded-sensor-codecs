@@ -37,6 +37,9 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/sen5x.h`, `tests/test_sen5x.cpp` | none, written here for 1.2.0 | | Sensirion SEN5x datasheet version 2 (March 2022), sections 1 to 6, the application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals" (dates in the Datasheets table below), and the command comments of Sensirion's embedded-i2c-sen5x driver (commit 890335056283, 2025-11-05) for the member list of each command, the unknown values and the waits. No Sensirion driver code is copied |
 | `include/embedded_sensor_codecs/sensirion_0x69.h`, `tests/test_sensirion_0x69.cpp`, `tests/fake_sensirion_bus.h` | none, written here for 1.2.0 | | Sensirion SEN5x datasheet version 2 section 6 and SPS30 datasheet version 2.0 section 6, Bosch BMI270 datasheet revision 1.6 (March 2026) sections 5 and 6.5 for the address note |
 | `Sps30Variant`, `sps30_capabilities()`, `Sps30Identity` and `Sps30::identify()` in `sps30.h` | none, written here for 1.2.0 | | Sensirion SPS30 datasheet version 2.0 sections 4.3, 6.3.5 and 6.3.9 |
+| `include/embedded_sensor_codecs/sgp4x.h`, `tests/test_sgp4x.cpp` | none, written here for the next release | | Sensirion SGP40 datasheet version 1.2 (February 2022) and SGP41 datasheet version 1.0 (December 2021), sections 1, 3 and 4. No Sensirion driver code and no Gas Index Algorithm code |
+| `include/embedded_sensor_codecs/sfa30.h`, `tests/test_sfa30.cpp` | none, written here for the next release | | Sensirion SFA30 datasheet version 1.3 (D1, January 2025), sections 2 to 4, and SFA30 I2C interface description version 1.0 (D1, July 2022), section 2. No Sensirion driver code |
+| `include/embedded_sensor_codecs/ens160.h`, `tests/test_ens160.cpp` | none, written here for the next release | | ScioSense ENS160 datasheet version 1.3 (SC-001224-DS-9, 2023-03-29), sections 5 to 16. No ScioSense driver code |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
@@ -52,6 +55,14 @@ code from either, so the BSD-3-Clause terms do not apply here.
 `sps30.h`, `sen5x.h`, `sensirion_0x69.h` and `sensirion_crc.h` were
 written from the SPS30, SEN5x and SEN6x datasheets and application notes in
 the same way and take no code from any Sensirion driver.
+`sgp4x.h` and `sfa30.h` were written from their datasheets in the same way.
+
+## Sensirion's Gas Index Algorithm
+
+Sensirion turns SGP40 and SGP41 raw ticks into the VOC Index and NOx Index
+with its Gas Index Algorithm, which is separately licensed vendor code.
+`sgp4x.h` does not contain, copy or reimplement it and outputs raw ticks
+only, so its license does not apply here.
 
 ## Datasheets
 
@@ -65,5 +76,10 @@ scale factors and timings. Facts are not copied code.
 | Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
 | Sensirion SEN5x | SEN5x datasheet, version 2 (D1), March 2022. Application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals". Neither page shows a date. The SEN55 product page lists them as 11/2022 and 03/2023, and their PDF metadata says 2022-02-23 and 2023-06-28. The raw note file name says v2 D1. Comments of `sen5x_i2c.h` and `sen5x_i2c.c` in github.com/Sensirion/embedded-i2c-sen5x at commit 890335056283b0efb51c921fc06a0c1626a19953 (2025-11-05), read for facts only |
 | Bosch BMI270 | BMI270 datasheet, revision 1.6, March 2026 (BST-BMI270-DS000-08), cited only for its 0x69 address and register write format |
+| Sensirion SGP40 | SGP40 datasheet, version 1.2, February 2022 |
+| Sensirion SGP41 | SGP41 datasheet, version 1.0, December 2021 |
+| Sensirion SFA30 | SFA30 datasheet, version 1.3 (D1), January 2025, and SFA30 I2C interface description, version 1.0 (D1), July 2022 |
+| ScioSense ENS160 | ENS160 datasheet, version 1.3, SC-001224-DS-9, 2023-03-29 |
+| Awinic AW9523B, ST LPS22HB, ST LPS25HB, Analog Devices ADXL345 | Checked only for what a gas sensor identify transaction does to them at a shared address. AW9523B datasheet V1.1.1 (May 2016), LPS22HB DocID027083 Rev 6, LPS25HB DocID027112 Rev 4, ADXL345 datasheet Rev. 0 |
 | Lite-On LTR-553ALS-WA | Datasheet Rev 1.0, as published by M5Stack for the CoreS3, https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/core/K128%20CoreS3/LTR-553ALS-WA.PDF |
 | Analog Devices MAX17048 | MAX17048/MAX17049 datasheet |
