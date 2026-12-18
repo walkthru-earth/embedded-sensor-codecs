@@ -12,9 +12,9 @@
 //   "Diagnostic Status" paragraph, and HPC199_3 (October 2013),
 //   Si7021-A20 datasheet revision 1.2, sections 5 and 6, tables 2 and 11
 //   to 13,
-//   Si7013-A20 datasheet revision 1.3, table 2 and section 5 with table 13
-//   (pages 1 to 25 only, the copy read ends before the heater and serial
-//   number sections).
+//   Si7013-A20 datasheet revision 1.1 (June 2015, 45 pages), table 2,
+//   section 5 with tables 13 and 14, section 5.6 with table 20 and user
+//   register 3 (6.1). Revision 1.3 pages 1 to 25 agree where both were read.
 // No vendor driver code is copied.
 //
 // Framing. A command is one byte, or two for the electronic id and the
@@ -389,7 +389,7 @@ public:
   // 2 note 4). The SHT2x note gives no time. 1 ms is a project choice.
   static constexpr std::uint16_t kIdWaitMs = 1;
   // Heater levels 0 to 15, 3.09 mA to 94.20 mA typical (Si7021-A20 table
-  // 13).
+  // 13, Si7013-A20 table 20, the same currents).
   static constexpr std::uint8_t kHeaterLevelMax = 15;
 
   // CRC-8 init 0x00 (SHT2x CRC application note, Si7021-A20 5.1).
@@ -534,7 +534,8 @@ public:
   }
 
   // Heater control register value for a level, keeping bits 7 to 4 as read
-  // (Si7021-A20 register 2).
+  // (Si7021-A20 register 2, Si7013-A20 user register 3, HEATER[3:0] in D3
+  // to D0, D7 to D4 reserved, reset 0x00).
   [[nodiscard]] static constexpr std::expected<std::uint8_t, Sht2xError>
   heater_control(std::uint8_t current, std::uint8_t level) noexcept {
     if (level > kHeaterLevelMax)
@@ -678,9 +679,11 @@ public:
 
   // Si70xx only. Reads the register, sets the level, writes it back. The
   // heater runs only while the user register heater bit is set. No duty
-  // limit is documented. Si7021-A20 register 2 gives the bits. For the
-  // Si7013 the same commands are listed (Si7013-A20 table 14, user register
-  // 3), but its register layout is in pages not read.
+  // limit is documented. Si7021-A20 register 2 gives the bits. The Si7013
+  // uses the same 0x51 and 0x11 commands (Si7013-A20 table 14, "Write/Read
+  // Heater Setup (User register 3)") and the same layout, HEATER[3:0] in D3
+  // to D0 with D7 to D4 reserved (Si7013-A20 5.6, table 20, user register
+  // 3).
   [[nodiscard]] std::expected<void, Sht2xError>
   set_heater_level(std::uint8_t level) noexcept {
     const auto current = read_heater_control();

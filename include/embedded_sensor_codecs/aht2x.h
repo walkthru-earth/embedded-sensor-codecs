@@ -138,6 +138,12 @@ struct Aht2xVariantInfo {
 //   old commands stay below as kAht20ManualInitialize and
 //   kAht20ManualSoftReset, for a board that knows its part follows the
 //   2020 manual and sends them itself.
+//   Risk of the 0x18 mask. An AHT20 made to the 2020 manual that sets bit 3
+//   but not bit 4 fails it. ensure_calibrated() then returns Uncalibrated
+//   without writing, and every measurement from it decodes with both values
+//   empty. No document says whether such parts exist. A board that has one
+//   opts in by sending kAht20ManualInitialize itself, waiting 10 ms and
+//   checking the status again.
 //   AHT21 datasheet 7.1 and 7.4. Power on wait at least 100 ms, status AND
 //   0x18 must equal 0x18, wait 10 ms before 0xAC, CRC. It lists no
 //   initialize and no soft reset command.
@@ -196,7 +202,10 @@ struct Aht2xStatus {
 
 // One measurement. raw holds the 20-bit humidity and temperature signals.
 // When the reply's calibration bits are clear the signals are not
-// calibrated values, so both stay empty.
+// calibrated values, so both stay empty. For the AHT20 and AHT21 that means
+// bits 3 and 4 (mask 0x18). An AHT20 made to the 2020 manual that sets bit
+// 3 alone therefore gives no values at all, see the risk note at
+// kAht2xVariants and the opt-in kAht20ManualInitialize.
 struct Aht2xValues {
   Aht2xStatus status{};
   std::array<std::uint32_t, 2> raw{}; // humidity signal, temperature signal
