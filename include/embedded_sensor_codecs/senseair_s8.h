@@ -2,7 +2,9 @@
 
 // Senseair S8 CO2 sensor over UART Modbus RTU, header only and transport
 // agnostic. Written from Senseair TDE2067 "Modbus on Senseair S8", revision
-// 3, the Senseair S8 LP product specification PSP0126, revision 17 (2024),
+// 3, and checked against revision 6 (2023), the current copy Senseair
+// hosts. Sections cited here are the same in both. Also from the Senseair
+// S8 LP product specification PSP0126, revision 17 (2024),
 // and the Modbus over Serial Line specification V1.02 (2006) for the CRC.
 // No Senseair or Modbus library code is copied.
 //
@@ -16,9 +18,15 @@
 // A board that sees a gap of kFrameGapUs or more should still call reset()
 // before the next byte.
 //
-// Address (TDE2067 4.2 table 4). 1 to 247 address one sensor. 254 (0xFE)
-// is answered by any sensor and is meant for a single sensor on the line,
-// as in every TDE2067 example. 0, broadcast, is not implemented.
+// Address (TDE2067 4.2 table 4). 1 to 247 address one sensor. 0,
+// broadcast, is not implemented. 254 (0xFE) is "any sensor", and table 4
+// note 2 says of it "So that this address is for production / test
+// purposes only. It must not be used in the installed network." Every
+// TDE2067 appendix A example still uses it, for a single sensor. The 0xFE
+// default of every encoder and of the parser is a choice of this library,
+// not a Senseair rule. It suits one S8 alone on a dedicated UART. A board
+// with more than one sensor on the line, or that follows note 2 to the
+// letter, sets the sensor address and passes it to every call.
 
 #include "embedded_sensor_codecs/version.h"
 
@@ -99,7 +107,8 @@ struct SenseairS8VariantInfo {
 // register map is the S8 map, which other Senseair sensors may share. The
 // TDE2067 appendix A examples warn that a future S8 model may scale CO2 by
 // 10, with no way named to tell it apart. Keep sensor_type_id with every
-// record so a later reader can.
+// record so a later reader can. TDE2067 revision 6 appendix B table 6
+// lists IR26 to IR31 as reserved on the aSENSE and the K30.
 struct SenseairS8Identity {
   SenseairS8Variant variant = SenseairS8Variant::S8;
   std::uint32_t sensor_type_id = 0; // 3 bytes, IR26 low byte and IR27
@@ -170,7 +179,8 @@ public:
   // calibration command before reading the acknowledgement register.
   static constexpr std::uint32_t kCalibrationWaitMs = 2000;
 
-  // TDE2067 4.2 table 4.
+  // TDE2067 4.2 table 4. Production and test only per its note 2, the
+  // default here is a project choice, see the top of this file.
   static constexpr std::uint8_t kAnySensorAddress = 0xFE;
   static constexpr std::uint8_t kMinAddress = 1;
   static constexpr std::uint8_t kMaxAddress = 247;

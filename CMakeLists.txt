@@ -217,12 +217,14 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(overlapping_slots
             "static assertion failed.*two modules write one board column")
         embedded_sensor_codecs_refused(s8_input_read_count
-            "senseair_s8_read_count")
+            "static assertion failed.*senseair_s8_read_count")
         embedded_sensor_codecs_refused(s8_holding_read_count
-            "senseair_s8_read_count")
-        embedded_sensor_codecs_refused(mhz19c_zero_command "mhz19_zero_command")
-        embedded_sensor_codecs_refused(mhz19c_span_command "mhz19_span_command")
+            "static assertion failed.*senseair_s8_read_count")
+        embedded_sensor_codecs_refused(mhz19c_zero_command
+            "static assertion failed.*mhz19_zero_command")
+        embedded_sensor_codecs_refused(mhz19c_span_command
+            "static assertion failed.*mhz19_span_command")
         embedded_sensor_codecs_refused(mhz19c_range_command
-            "mhz19_range_command")
+            "static assertion failed.*mhz19_range_command")
     endif()
 endif()

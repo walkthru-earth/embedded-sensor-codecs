@@ -43,7 +43,7 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/ens160.h`, `tests/test_ens160.cpp` | none, written here for the next release | | ScioSense ENS160 datasheet version 1.3 (SC-001224-DS-9, 2023-03-29), sections 5 to 16. No ScioSense driver code |
 | `include/embedded_sensor_codecs/scd4x.h`, `tests/test_scd4x.cpp` | none, written here for 1.2.0 | | Sensirion SCD4x datasheet version 1.7 (April 2025), sections 2 and 3. No Sensirion driver code |
 | `include/embedded_sensor_codecs/scd30.h`, `tests/test_scd30.cpp` | none, written here for 1.2.0 | | Sensirion SCD30 Interface Description version 1.0 D1 (May 2020), section 1, and SCD30 datasheet version 1.0 D1 (May 2020). No Sensirion driver code |
-| `include/embedded_sensor_codecs/senseair_s8.h`, `tests/test_senseair_s8.cpp` | none, written here for 1.2.0 | | Senseair TDE2067 Modbus on Senseair S8 revision 3, Senseair S8 LP product specification PSP0126 revision 17, Modbus over Serial Line V1.02 section 6.2.2 for the CRC. No Senseair or Modbus library code |
+| `include/embedded_sensor_codecs/senseair_s8.h`, `tests/test_senseair_s8.cpp` | none, written here for 1.2.0 | | Senseair TDE2067 Modbus on Senseair S8 revision 3, checked against revision 6 (2023), Senseair S8 LP product specification PSP0126 revision 17, Modbus over Serial Line V1.02 section 6.2.2 for the CRC. No Senseair or Modbus library code |
 | `include/embedded_sensor_codecs/mhz19.h`, `tests/test_mhz19.cpp` | none, written here for 1.2.0 | | Winsen MH-Z19B User's Manual version 1.2 section 7, MH-Z19C User's Manual version 1.2. No Winsen or library code |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
@@ -92,7 +92,7 @@ scale factors and timings. Facts are not copied code.
 | Analog Devices MAX17048 | MAX17048/MAX17049 datasheet |
 | Sensirion SCD40, SCD41, SCD43 | SCD4x datasheet, version 1.7, April 2025, https://sensirion.com/resource/datasheet/scd4x |
 | Sensirion SCD30 | SCD30 Interface Description, version 1.0 D1, May 2020, https://sensirion.com/resource/user_guide/scd30/interface_description, and SCD30 datasheet, version 1.0 D1, May 2020 |
-| Senseair S8 | TDE2067 Modbus on Senseair S8, revision 3, and PSP0126 Senseair S8 LP product specification, revision 17, 2024 |
+| Senseair S8 | TDE2067 Modbus on Senseair S8, revision 3, and revision 6 (2023), and PSP0126 Senseair S8 LP product specification, revision 17, 2024 |
 | Modbus RTU CRC | Modbus over Serial Line Specification and Implementation Guide V1.02, December 2006, section 6.2.2 |
 | Winsen MH-Z19B | MH-Z19B User's Manual, version 1.2, valid from 2017-03-22, and version 1.0 for the older 0x99 layout |
 | Winsen MH-Z19C | MH-Z19C User's Manual, version 1.2, issue 2021-05-14 |

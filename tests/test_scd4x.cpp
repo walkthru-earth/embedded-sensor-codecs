@@ -35,6 +35,7 @@ static_assert(codecs::scd4x_capabilities(Scd4xVariant::Scd43).single_shot);
 static_assert(
     codecs::scd4x_capabilities(Scd4xVariant::Scd40).specified_max_ppm == 2000);
 static_assert(Scd4x::kAddresses[0] == 0x62);
+static_assert(Scd4x::kWakeUp.id == 0x36F6 && Scd4x::kWakeUp.execution_ms == 30);
 
 // Datasheet word examples with their CRC.
 constexpr std::array<std::uint8_t, 3> kCo2Word{0x01, 0xF4, 0x33};
@@ -242,6 +243,118 @@ void identify_failures() {
   }
 }
 
+// A sensor that keeps its mode across an MCU reboot. Table 9 lists which
+// commands each mode takes. A refused command NACKs here, which is the most
+// likely outcome, the datasheet does not say. wake_up is never
+// acknowledged (3.11.4).
+struct ModalSensor {
+  enum class Mode { Idle, Periodic, Sleep };
+  Mode mode = Mode::Idle;
+  bool present = true;
+  std::uint16_t pending = 0;
+  std::vector<Bytes> writes;
+  std::vector<std::uint32_t> delays;
+
+  Scd4xIo io() {
+    return {.context = this, .write = write, .read = read, .delay_ms = delay};
+  }
+
+  static bool write(void *context, std::uint8_t,
+                    std::span<const std::uint8_t> data) {
+    auto &s = *static_cast<ModalSensor *>(context);
+    s.writes.emplace_back(data.begin(), data.end());
+    s.pending = 0;
+    if (!s.present || data.size() != 2)
+      return false;
+    const auto id = static_cast<std::uint16_t>((data[0] << 8) | data[1]);
+    switch (s.mode) {
+    case Mode::Sleep:
+      if (id == 0x36F6)
+        s.mode = Mode::Idle;
+      return false;
+    case Mode::Periodic:
+      if (id == 0x3F86) {
+        s.mode = Mode::Idle;
+        return true;
+      }
+      return false;
+    case Mode::Idle:
+      if (id == 0x36F6)
+        return false;
+      if (id == 0x21B1)
+        s.mode = Mode::Periodic;
+      else if (id == 0x36E0)
+        s.mode = Mode::Sleep;
+      s.pending = id;
+      return true;
+    }
+    return false;
+  }
+  static bool read(void *context, std::uint8_t, std::span<std::uint8_t> data) {
+    auto &s = *static_cast<ModalSensor *>(context);
+    Bytes reply;
+    if (s.pending == 0x3682)
+      reply = {0xF8, 0x96, 0x31, 0x9F, 0x07, 0xC2, 0x3B, 0xBE, 0x89};
+    else if (s.pending == 0x202F)
+      reply = {0x14, 0x40, 0x51};
+    s.pending = 0;
+    if (reply.size() != data.size())
+      return false;
+    std::memcpy(data.data(), reply.data(), reply.size());
+    return true;
+  }
+  static void delay(void *context, std::uint32_t milliseconds) {
+    static_cast<ModalSensor *>(context)->delays.push_back(milliseconds);
+  }
+};
+
+void warm_boot() {
+  using Mode = ModalSensor::Mode;
+  for (const Mode start : {Mode::Periodic, Mode::Sleep, Mode::Idle}) {
+    ModalSensor sensor_state;
+    sensor_state.mode = start;
+    Scd4x sensor(sensor_state.io());
+    // Still measuring or asleep from the last boot, identify alone sees a
+    // NACK, the same answer as an empty address.
+    if (start != Mode::Idle)
+      CHECK(sensor.identify().error() == Scd4xError::WriteNack);
+    sensor_state.writes.clear();
+    sensor_state.delays.clear();
+    CHECK(sensor.prepare_after_warm_boot().has_value());
+    CHECK((sensor_state.writes ==
+           std::vector<Bytes>{{0x36, 0xF6}, {0x3F, 0x86}}));
+    CHECK((sensor_state.delays == std::vector<std::uint32_t>{30, 500}));
+    CHECK(sensor_state.mode == Mode::Idle);
+    const auto identity = sensor.identify();
+    CHECK(identity.has_value());
+    CHECK(identity->variant == Scd4xVariant::Scd41);
+  }
+  {
+    // An SCD40 that never sleeps. Without wake_up only stop is sent.
+    ModalSensor sensor_state;
+    sensor_state.mode = Mode::Periodic;
+    Scd4x sensor(sensor_state.io());
+    CHECK(sensor.prepare_after_warm_boot(false).has_value());
+    CHECK((sensor_state.writes == std::vector<Bytes>{{0x3F, 0x86}}));
+    CHECK((sensor_state.delays == std::vector<std::uint32_t>{500}));
+    CHECK(sensor.identify().has_value());
+  }
+  {
+    // Every write NACKs. The helper does not call that absence, only
+    // identify() decides presence.
+    ModalSensor sensor_state;
+    sensor_state.present = false;
+    Scd4x sensor(sensor_state.io());
+    CHECK(sensor.prepare_after_warm_boot().has_value());
+    CHECK(sensor_state.writes.size() == 2);
+    CHECK(sensor.identify().error() == Scd4xError::WriteNack);
+  }
+  {
+    Scd4x sensor(Scd4xIo{});
+    CHECK(sensor.prepare_after_warm_boot().error() == Scd4xError::IoUnset);
+  }
+}
+
 void periodic_measurement() {
   FakeBus bus;
   Scd4x sensor(bus.io());
@@ -347,6 +460,7 @@ void error_names() {
 int main() {
   identify_every_variant();
   identify_failures();
+  warm_boot();
   periodic_measurement();
   corrupt_measurement();
   single_shot();

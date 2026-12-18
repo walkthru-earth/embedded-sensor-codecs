@@ -19,6 +19,14 @@
 // get_ambient_pressure may be sent. Every other call here, identify()
 // included, needs the idle state. The datasheet does not say how the sensor
 // answers a command it refuses in a periodic mode.
+//
+// Warm boot. The sensor keeps its mode while it stays powered, so after an
+// OTA, watchdog or panic reboot of the MCU it may still be measuring. An
+// SCD41 or SCD43 may also be asleep after power_down (3.11.3). Table 9 does
+// not allow get_serial_number or get_sensor_variant in either state, and a
+// refused command most likely NACKs, which looks like an empty address. So
+// at every boot a board calls prepare_after_warm_boot() and then
+// identify().
 
 #include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/version.h"
@@ -182,6 +190,8 @@ public:
   static constexpr Scd4xCommand kGetSensorVariant{0x202F, 1};
   static constexpr Scd4xCommand kMeasureSingleShot{0x219D, 5000};
   static constexpr Scd4xCommand kMeasureSingleShotRhtOnly{0x2196, 50};
+  // SCD41 and SCD43 only. Not acknowledged by the sensor (3.11.4).
+  static constexpr Scd4xCommand kWakeUp{0x36F6, 30};
 
   // Valid inputs, datasheet 3.7.3 and 3.7.5. Pressure in hPa, which is the
   // word the sensor takes (Pa / 100).
@@ -223,7 +233,39 @@ public:
 
   explicit constexpr Scd4x(const Scd4xIo &io) noexcept : io_(io) {}
 
+  // Brings a sensor left in any state by an earlier boot to the idle state,
+  // so identify() can run. Call it once at boot, before identify().
+  //   1. wake_up, 0x36F6, then 30 ms (3.11.4). Skipped when `wake_up` is
+  //      false. It is listed for the SCD41 and SCD43 only, and the sensor
+  //      never acknowledges it, so its result is ignored. Sent to an SCD40,
+  //      or to a sensor that is measuring, it is outside table 9 and its
+  //      outcome is not documented. A board that knows its sensor never
+  //      sleeps, an SCD40 for example, may pass false.
+  //   2. stop_periodic_measurement, 0x3F86, then 500 ms (3.6.3). Table 9
+  //      allows it while measuring. A NACK here is ignored too, because an
+  //      idle sensor may refuse it and the datasheet does not say.
+  // Neither write changes a setting, only the mode, so identify() stays
+  // read only. A NACK is never read as absence here. Presence is decided
+  // by identify() afterwards. Fails only with IoUnset. The 530 ms of waits
+  // block the calling task. At 0x62 an MCP4725 takes both writes as Fast
+  // Mode writes that power its output down, see identify().
+  [[nodiscard]] std::expected<void, Scd4xError>
+  prepare_after_warm_boot(bool wake_up = true) noexcept {
+    if (!io_ready())
+      return std::unexpected(Scd4xError::IoUnset);
+    if (wake_up) {
+      (void)io_.write(io_.context, kAddress, encode_command(kWakeUp.id));
+      wait(kWakeUp);
+    }
+    (void)io_.write(io_.context, kAddress,
+                    encode_command(kStopPeriodicMeasurement.id));
+    wait(kStopPeriodicMeasurement);
+    return {};
+  }
+
   // Reads only and touches no setting. Two transactions, idle state only.
+  // A sensor still measuring or asleep from an earlier boot NACKs here like
+  // an empty address, so call prepare_after_warm_boot() first.
   //   1. get_serial_number, 0x3682, then 9 bytes (3.10.2).
   //   2. get_sensor_variant, 0x202F, then 3 bytes (3.10.6).
   // get_sensor_variant first appears in datasheet version 1.6 (September

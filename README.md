@@ -40,7 +40,7 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `sgp4x.h` | Sensirion SGP40, SGP41 | I2C driver for raw VOC ticks (SGP40) and raw VOC and NOx ticks (SGP41) with humidity and temperature compensation inputs, SGP41 conditioning, self test, heater off and the 48-bit serial number. The VOC and NOx Index are out of scope, see below |
 | `sfa30.h` | Sensirion SFA30 | Formaldehyde, humidity and temperature over I2C, and over UART with SHDLC frame encoders and a streaming parser with checksum and framing counters. Device marking as identity |
 | `ens160.h` | ScioSense ENS160 | I2C register driver at 0x52 or 0x53 for the UBA AQI, TVOC and eCO2 with the status and validity flags, compensation inputs and readback, raw resistances, operating mode and firmware version |
-| `scd4x.h` | Sensirion SCD40, SCD41, SCD43 | I2C driver with each command's execution time. `identify()` reads the serial number and the member from get_sensor_variant, CO2, temperature and humidity decode, data ready, periodic, low power and single shot modes, ambient pressure, altitude, self calibration on or off, and forced recalibration |
+| `scd4x.h` | Sensirion SCD40, SCD41, SCD43 | I2C driver with each command's execution time. `prepare_after_warm_boot()` brings a sensor left measuring or asleep back to idle, `identify()` reads the serial number and the member from get_sensor_variant, CO2, temperature and humidity decode, data ready, periodic, low power and single shot modes, ambient pressure, altitude, self calibration on or off, and forced recalibration |
 | `scd30.h` | Sensirion SCD30 | I2C driver. `identify()` reads the firmware version, float decode with a non-finite value left empty, data ready, continuous measurement with pressure compensation, interval, altitude, temperature offset, self calibration and forced recalibration. The SCD30 needs I2C clock stretching up to 150 ms and no repeated start, see below |
 | `senseair_s8.h` | Senseair S8 | Modbus RTU request encoders with the CRC-16, a streaming reply parser that checks the CRC and finds frames by content, `identify()` from input registers 26 to 31, meter status, CO2, background and zero calibration and the ABC period. Reads are limited to 6 registers at build time |
 | `mhz19.h` | Winsen MH-Z19B, MH-Z19C | 9-byte request encoders for each command the member's manual documents, refused at build time for the other member, and a streaming parser for the CO2 reply with its checksum. The protocol cannot name the member, so `identify()` returns `NotIdentifiable` |
@@ -312,12 +312,15 @@ Each `identify()` comment says what its transactions do to other parts that use 
 
 The SCD4x and SCD30 take the same callbacks, with `Scd4xIo` and `Scd30Io`. Call `identify()` while the sensor is idle, before any measurement starts.
 
+An SCD4x keeps its mode while it stays powered. After an OTA, watchdog or panic reboot of your MCU it may still be measuring, and an SCD41 or SCD43 may be asleep after `power_down`. In both states the sensor refuses the identify commands, most likely with a NACK, which looks like an empty address. So at every boot call `prepare_after_warm_boot()` first. It sends `wake_up` and then `stop_periodic_measurement`, ignores their NACKs and waits 530 ms. It changes the mode only, never a setting. Pass `false` to skip `wake_up` on a sensor that never sleeps, an SCD40 for example.
+
 ```cpp
 #include <embedded_sensor_codecs/scd4x.h>
 
 esc::Scd4x co2{{.context = my_bus, .write = sen_write, .read = sen_read, .delay_ms = sen_delay}};
 
 void start_co2() {
+  (void)co2.prepare_after_warm_boot();
   const auto identity = co2.identify();
   if (!identity) {
     std::printf("scd4x %s\n", esc::scd4x_error_name(identity.error()));
@@ -350,6 +353,8 @@ void on_s8_byte(std::uint8_t byte) {
     std::printf("%u ppm, status 0x%04x\n", *values->co2_ppm, values->meter_status);
 }
 ```
+
+Every S8 encoder and the parser default to address 254, "any sensor", as in the Senseair examples. Senseair TDE2067 table 4 note 2 says that address is for production and test only and must not be used in an installed network. The default is this library's choice for one S8 alone on a dedicated UART. With more sensors on the line, set each sensor's address and pass it to every call.
 
 ### Module columns
 

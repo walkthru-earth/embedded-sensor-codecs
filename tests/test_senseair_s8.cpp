@@ -219,6 +219,16 @@ void crc_failure_and_resync() {
   CHECK(*SenseairS8::decode_co2_ppm(replies[0]) == 400);
   CHECK(parser.crc_failures() == 1);
 
+  // A real frame that starts inside a candidate whose CRC fails. The
+  // candidate FE 04 02 13 FE 04 02 holds the first 3 bytes of the real
+  // frame. Only dropping one byte, never the whole candidate, finds it.
+  SenseairS8Parser overlap;
+  const auto inside = feed(overlap, {0xFE, 0x04, 0x02, 0x13, 0xFE, 0x04, 0x02,
+                                     0x01, 0x90, 0xAC, 0xD8});
+  CHECK(inside.size() == 1);
+  CHECK(*SenseairS8::decode_co2_ppm(inside[0]) == 400);
+  CHECK(overlap.crc_failures() == 1);
+
   // Line noise before a frame.
   SenseairS8Parser noisy;
   const auto clean = feed(noisy, {0x00, 0x13, 0xFE, 0x77, 0xFE, 0x04, 0x02,
