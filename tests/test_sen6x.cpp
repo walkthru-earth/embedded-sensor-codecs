@@ -70,7 +70,9 @@ struct FakeBus {
   bool nack_read = false;
   int corrupt_byte = -1; // flips one byte of the next reply
 
-  Sen6xIo io() { return {this, write, read, delay}; }
+  Sen6xIo io() {
+    return {.context = this, .write = write, .read = read, .delay_ms = delay};
+  }
 
   void reply(std::initializer_list<std::uint16_t> words) {
     std::vector<std::uint8_t> bytes;

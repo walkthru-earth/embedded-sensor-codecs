@@ -13,6 +13,7 @@
 #include <embedded_sensor_codecs/pms_frame.h>
 #include <embedded_sensor_codecs/pms_status.h>
 #include <embedded_sensor_codecs/sen6x.h>
+#include <embedded_sensor_codecs/sps30.h>
 
 namespace codecs = embedded_sensor_codecs;
 
@@ -33,7 +34,7 @@ constexpr std::array<std::uint8_t, 32> kPmsFrame = [] {
   return bytes;
 }();
 
-// A bus that never answers, so every SEN6x call reports its error.
+// A bus that never answers, so every SEN6x and SPS30 call reports its error.
 bool no_write(void *, std::uint8_t, std::span<const std::uint8_t>) {
   return false;
 }
@@ -62,6 +63,19 @@ extern "C" void app_main(void) {
                         .delay_ms = no_delay}};
   if (const auto ready = sensor.data_ready(); !ready)
     std::printf("sen6x %s\n", codecs::sen6x_error_name(ready.error()));
+
+  // SPS30 PM2.5 of 12.5 ug/m3 is the float 0x41480000, datasheet 4.3.
+  std::array<std::uint16_t, 20> sps_words{};
+  sps_words[2] = 0x4148;
+  const auto sps = codecs::Sps30::decode_measured_values(sps_words);
+  std::printf("sps30 pm25=%.1f\n",
+              static_cast<double>(sps.pm25_ug_m3.value_or(-1.0f)));
+  codecs::Sps30 particles{{.context = nullptr,
+                           .write = no_write,
+                           .read = no_read,
+                           .delay_ms = no_delay}};
+  if (const auto woke = particles.wake_up(); !woke)
+    std::printf("sps30 %s\n", codecs::sps30_error_name(woke.error()));
 
   const auto gauge = codecs::Max17048::decode(0xd200, 0x3280);
   std::printf("max17048 mv=%" PRId32 " percent=%" PRId32 " valid=%d\n",

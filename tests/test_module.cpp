@@ -1,7 +1,9 @@
 // resolve() and init_error() against a made up module and column table, in
 // the shape of an OpenSensor generated module header. Ported from the
-// board-neutral parts of the firmware sensor-module-test. The negative
-// compiles in tests/negative prove that a missing column stops the build.
+// board-neutral parts of the firmware sensor-module-test, plus the board
+// renames and slots_disjoint. The negative compiles in tests/negative prove
+// that a missing column, a bad rename and two modules on one board column
+// stop the build.
 
 #include "embedded_sensor_codecs/module.h"
 
@@ -80,6 +82,76 @@ static_assert(codecs::resolve(bme::kColumns,
 
 // Each Column value is its kColumns index, so kSlots[Column] is its slot.
 static_assert(kSlots[std::to_underlying(bme::Column::pressure)] == 3);
+
+// Two modules that write the same quantity on one board. A PMS5003T and a
+// SEN63C both have ambient_temperature_c, so the board renames the PMS one.
+namespace pms {
+inline constexpr std::array<std::string_view, 2> kColumns{
+    "pm25_ug_m3", "ambient_temperature_c"};
+enum class Segment : std::uint8_t { particles, climate };
+inline constexpr std::array<Segment, 2> kColumnSegments{Segment::particles,
+                                                        Segment::climate};
+} // namespace pms
+namespace sen {
+inline constexpr std::array<std::string_view, 2> kColumns{
+    "ambient_temperature_c", "co2_ppm"};
+} // namespace sen
+
+constexpr std::array<Field, 5> kShared{{
+    {.name = "event_time_utc_us", .type = 0},
+    {.name = "pm25_ug_m3", .type = 1},
+    {.name = "ambient_temperature_c", .type = 1},
+    {.name = "pms_ambient_temperature_c", .type = 1},
+    {.name = "co2_ppm", .type = 1},
+}};
+constexpr std::array<codecs::Rename, 1> kPmsRenames{
+    {{.column = "ambient_temperature_c",
+      .board_name = "pms_ambient_temperature_c"}}};
+
+constexpr auto kPmsSlots =
+    codecs::resolve(pms::kColumns, kPmsRenames, std::span{kShared});
+constexpr auto kSenSlots = codecs::resolve(sen::kColumns, std::span{kShared});
+static_assert(kPmsSlots == codecs::Slots<2>{1, 3});
+static_assert(kSenSlots == codecs::Slots<2>{2, 4});
+static_assert(codecs::slots_disjoint(kPmsSlots, kSenSlots));
+
+// Without the rename both modules write ambient_temperature_c.
+constexpr auto kPmsPlain = codecs::resolve(pms::kColumns, std::span{kShared});
+static_assert(kPmsPlain == codecs::Slots<2>{1, 2});
+static_assert(!codecs::slots_disjoint(kPmsPlain, kSenSlots));
+// No renames is the plain resolve.
+static_assert(codecs::resolve(pms::kColumns, std::array<codecs::Rename, 0>{},
+                              std::span{kShared}) == kPmsPlain);
+
+// The segment form renames only selected columns.
+static_assert(codecs::resolve(pms::kColumns, pms::kColumnSegments,
+                              std::array{pms::Segment::particles,
+                                         pms::Segment::climate},
+                              kPmsRenames, std::span{kShared}) == kPmsSlots);
+static_assert(codecs::resolve(pms::kColumns, pms::kColumnSegments,
+                              std::array{pms::Segment::particles},
+                              std::array<codecs::Rename, 0>{},
+                              std::span{kShared}) ==
+              codecs::Slots<2>{1, codecs::kNoSlot});
+// A rename may also swap two board names inside one module.
+constexpr std::array<codecs::Rename, 2> kSwap{{
+    {.column = "pm25_ug_m3", .board_name = "co2_ppm"},
+    {.column = "ambient_temperature_c", .board_name = "pm25_ug_m3"},
+}};
+static_assert(codecs::resolve(pms::kColumns, kSwap, std::span{kShared}) ==
+              codecs::Slots<2>{4, 1});
+
+// slots_disjoint ignores kNoSlot, takes any number of tables and also sees
+// one column twice in one table.
+static_assert(codecs::slots_disjoint(codecs::Slots<2>{codecs::kNoSlot, 3},
+                                     codecs::Slots<1>{codecs::kNoSlot},
+                                     codecs::Slots<2>{0, 254}));
+static_assert(!codecs::slots_disjoint(codecs::Slots<3>{1, 2, 3},
+                                      codecs::Slots<1>{7},
+                                      codecs::Slots<2>{9, 3}));
+static_assert(!codecs::slots_disjoint(codecs::Slots<2>{5, 5}));
+static_assert(codecs::slots_disjoint(codecs::Slots<0>{}));
+static_assert(codecs::slots_disjoint());
 
 // init_error keeps the module's own value.
 static_assert(std::to_underlying(codecs::init_error(

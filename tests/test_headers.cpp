@@ -8,8 +8,12 @@
 #include "embedded_sensor_codecs/pms_frame.h"
 #include "embedded_sensor_codecs/pms_status.h"
 #include "embedded_sensor_codecs/sen6x.h"
+#include "embedded_sensor_codecs/sensirion_crc.h"
+#include "embedded_sensor_codecs/sps30.h"
 #include "embedded_sensor_codecs/version.h"
 
+#include <array>
+#include <cstdint>
 #include <string_view>
 
 namespace codecs = embedded_sensor_codecs;
@@ -19,6 +23,10 @@ static_assert(codecs::kVersionMajor == EMBEDDED_SENSOR_CODECS_VERSION_MAJOR);
 // The decoders run at compile time.
 static_assert(codecs::Max17048::decode(0xd200, 0x6400).millivolts == 4200);
 static_assert(*codecs::Sen6x::decode_sen63c({1, 2, 3, 4, 5, 6, 7}).co2_ppm == 7);
+static_assert(codecs::sensirion_crc8(std::array<std::uint8_t, 2>{0xBE, 0xEF}) ==
+              0x92);
+static_assert(*codecs::Sps30::decode_measured_values({0x3F80, 0})
+                   .pm1_ug_m3 == 1.0f);
 static_assert(codecs::plantower::classify({.present = true}, 0) ==
               codecs::plantower::Reading::Valid);
 
