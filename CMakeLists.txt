@@ -132,9 +132,9 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             add_test(NAME ${name} COMMAND ${name})
         endfunction()
         foreach(esc_test IN ITEMS test_pms_frame test_pms_status test_sen6x
-                test_sps30 test_sen5x test_sensirion_0x69 test_ltr553
-                test_max17048 test_sgp4x test_sfa30 test_ens160 test_module
-                test_headers)
+                test_sen6x_family test_sps30 test_sen5x test_sensirion_0x69
+                test_ltr553 test_max17048 test_sgp4x test_sfa30 test_ens160
+                test_module test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -181,6 +181,29 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         # requires clause.
         embedded_sensor_codecs_refused(sfa30_uart_oversize
             "constraints not satisfied")
+        # The 7 word reply against the 9 word SEN66 extent. Clang prints
+        # "7>' to 'const array<[...], value_words(...) aka 9>", GCC prints
+        # "7>' to 'const std::array<short unsigned int, 9>".
+        embedded_sensor_codecs_refused(sen6x_wrong_value_words
+            "7>' to 'const (std::)?array<[^>]*9>")
+        # The guard name, then ' (clang) or ( (GCC), so the needle cannot
+        # match the negative source's own file name.
+        embedded_sensor_codecs_refused(sen6x_unknown_variant_words
+            "sen6x_layout_word_count_out_of_range[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_word_count
+            "sen6x_layout_word_count_out_of_range[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_common_words
+            "sen6x_layout_common_words_out_of_order[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_sentinel
+            "sen6x_layout_sentinel_mismatch[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_field_past_end
+            "sen6x_layout_field_past_end[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_field_repeated
+            "sen6x_layout_field_repeated[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_field_wrong_kind
+            "sen6x_layout_field_wrong_kind[(']")
+        embedded_sensor_codecs_refused(sen6x_layout_capability_mismatch
+            "sen6x_layout_capability_mismatch[(']")
         embedded_sensor_codecs_refused(rename_unknown_column
             "module_rename_column_unknown")
         embedded_sensor_codecs_refused(rename_unselected_column

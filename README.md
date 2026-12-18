@@ -33,7 +33,7 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | :--- | :--- | :--- |
 | `pms_frame.h` | Plantower PMSA003, PMS5003T | Streaming parser for the 32-byte UART frame, with length and checksum counters. The caller names the model, so PMS5003T temperature and humidity never read as particle counts |
 | `pms_status.h` | Plantower | Row status from a sighting (missing, warming, stale, sensor error, valid), frame age and the rewake after a silence. All numbers are arguments |
-| `sen6x.h` | Sensirion SEN6x, SEN63C decode | I2C framing with CRC-8, SEN63C measured values, number concentrations, device status, identity text, version, reset, fan cleaning, temperature offset, altitude, CO2 self calibration, and the 24 s CO2 conditioning window |
+| `sen6x.h` | Sensirion SEN62, SEN63C, SEN65, SEN66, SEN68, SEN69C | I2C framing with CRC-8, a descriptor per variant (`Sen6x::kLayouts`, checked at build time) with each field's type, divisor and sentinel, `identify()` by product type with a product name fallback that also reads the serial number and firmware version, measured and raw values of every variant (PM, RH, T, VOC and NOx index, HCHO, CO2), number concentrations, device status bits per variant, identity text, version, reset, fan cleaning, the SHT heater, temperature offset, altitude, CO2 self calibration and factory reset, the 24 s CO2 conditioning window of SEN63C and SEN69C, and a stop helper for a warm MCU reboot. Once a variant is known every command is gated by it and by the firmware version. The SEN63C read and decode keep their 1.1.0 names |
 | `sps30.h` | Sensirion SPS30 | I2C driver for every command of datasheet table 8 with its execution time, measured values in the IEEE754 float format with a non-finite value left empty, device status bits, auto cleaning interval, identity text, sleep and the two-write wake-up. `identify()` checks the product type and reads serial and version, `Sps30Variant` and `sps30_capabilities()` describe the one member |
 | `sen5x.h` | Sensirion SEN50, SEN54, SEN55 | I2C driver for the SEN5x family. `identify()` names the member from its published product name, or reports the family with no member for an unpublished one. One descriptor per member gates every command, and a command the member does not list returns `NotSupported` with no bus traffic. Measured values (PM, RH, T, VOC and NOx index) with the members' unmeasured fields left empty, number concentrations and typical particle size (0x0413), raw RH, T, VOC and NOx signals (0x03D2), device status bits, start, RHT and gas only start, stop, data ready, fan cleaning, auto cleaning interval and reset. `sen5x_capabilities()` says which quantities each member fills |
 | `sensirion_0x69.h` | SPS30 or SEN5x at 0x69 | `identify_sensirion_0x69()` tells which of the two answers at their shared address, in at most two read-only command and read pairs, and never guesses. A board that knows its sensor asks that family first |
@@ -138,6 +138,28 @@ void sample(std::uint32_t now_ms) {
   const float pm25 = values->pm25_ug_m3.value_or(NAN);
 }
 ```
+
+Any member of the family is read the same way. `identify()` reads the product type (0xD002) and matches it against the six strings of datasheet table 43. A failed type read is tried once more. When both fail, or the text matches nothing, it reads the product name (0xD014), and a name starting with `SEN6` gives a family member whose variant is not known. A name never selects a variant. For any family member it then reads the serial number (0xD033) and the firmware version (0xD100) into the identity, each left empty when its read fails. If `variant` and `product_type` both come back empty, two type reads failed, so call `identify()` again. `read_values()` then reads the variant's own layout. A field the variant does not measure stays empty, and so does one the sensor reports as unknown.
+
+```cpp
+const auto id = sensor.identify();
+if (id && id->variant) {
+  const auto caps = esc::Sen6x::capabilities(*id->variant);
+  const auto values = sensor.read_values();
+  if (values && caps.hcho) {
+    // values->hcho_ppb is empty for the first 60 s after power on.
+  }
+  // id->serial_number and id->firmware are empty when their read failed.
+}
+```
+
+After `identify()` or `assume_variant()` the driver sends only the commands datasheet table 27 lists for that variant, and a firmware gated command (the SHT heater readout, the SEN66 CO2 factory reset) only once the version read by `identify()` or `version()` is at or above its threshold. `identify()` and `assume_variant()` forget any earlier version, so a version read from another sensor never opens a gate. Anything else returns `Sen6xError::NotSupported` with no bus traffic, because the datasheet does not say how a sensor reacts to a command it does not list. A family member of unknown variant takes only the commands every member lists. Before any identification the 1.1.0 calls are not gated.
+
+The CO2 type differs per variant. SEN66 sends CO2 as uint16 with 0xFFFF for unknown, SEN63C and SEN69C as int16 with 0x7FFF. `co2_ppm` is an `int32_t` that holds both.
+
+After a warm MCU reboot the sensor may still be measuring. Power cycle its rail when the board can, or call `stop_after_warm_reboot(now_ms)`. It sends Stop Measurement, waits 1400 ms even when the write NACKs, since a busy sensor NACKs too, and opens the 24 s CO2 window from `now_ms` on SEN63C, SEN69C and an unknown variant, since the last start is unknown. The datasheet does not say what Stop does to an idle sensor, so its error is returned as it is.
+
+Each `identify()` command is a two byte write to 0x6B. The QMI8658A IMU also answers at 0x6B when its SA0 pin is low, and its datasheet does not say what such a write does to it. Keep a SEN6x on its own bus, as the Waveshare ESP32-S3-ePaper-3.97 does.
 
 Never call `.value()` on a result. Under `-fno-exceptions` it aborts on the device. Test the result, then use `*`, `->` or `value_or()`.
 
@@ -314,7 +336,7 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 
 | Enum | Values |
 | :--- | :--- |
-| `Sen6xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `RestartTooSoon`, `OutOfRange`, `ConditioningWindow` |
+| `Sen6xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `RestartTooSoon`, `OutOfRange`, `ConditioningWindow`, `UnknownVariant`, `NotSupported` |
 | `Sps30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct` |
 | `Sen5xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `UnknownProduct`, `NotSupported` |
 | `Sensirion0x69Error` | `IoUnset`, `NoAnswer`, `Unrecognized` |
@@ -362,7 +384,7 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words and an SFA30 UART payload over 255 bytes, and check the diagnostic names the reason.
+The tests are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`) and run on fake buses. `test_sps30`, `test_sen5x`, `test_sensirion_0x69`, `test_sgp4x`, `test_sfa30`, `test_ens160`, `test_sen6x_family` and the rename tests in `test_module` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words, an SFA30 UART payload over 255 bytes, a SEN6x descriptor with a word count out of range, PM, RH and T out of order, a sentinel that disagrees with its type, a field past its reply, a repeated field, a raw field among measured values or the other way round, or capabilities and command groups that disagree with its fields, and a reply passed to the decode of another SEN6x variant or an unknown variant, and check the diagnostic names the reason.
 
 ## License and attribution
 
