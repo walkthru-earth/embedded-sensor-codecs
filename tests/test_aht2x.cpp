@@ -36,12 +36,14 @@ static_assert(*Aht2x::decode_measurement(kReply, Aht2xVariant::Aht10)
 constexpr std::array<std::uint8_t, 6> kBusy{0x98, 0x80, 0x00, 0x04, 0x00, 0x00};
 static_assert(Aht2x::decode_measurement(kBusy, Aht2xVariant::Aht20).error() ==
               Aht2xError::Busy);
-// Calibration bits clear: no values, raw kept. 0x08 is enough for the AHT20
-// but not for the AHT21, which needs 0x18.
+// Calibration bits clear: no values, raw kept. 0x08 is enough for the AHT10
+// but not for the AHT20 or AHT21, whose May 2021 data sheets need 0x18.
 constexpr std::array<std::uint8_t, 6> kCal08{0x08, 0x80, 0x00,
                                              0x04, 0x00, 0x00};
-static_assert(Aht2x::decode_measurement(kCal08, Aht2xVariant::Aht20)
+static_assert(Aht2x::decode_measurement(kCal08, Aht2xVariant::Aht10)
                   ->temperature_c.has_value());
+static_assert(!Aht2x::decode_measurement(kCal08, Aht2xVariant::Aht20)
+                   ->temperature_c.has_value());
 static_assert(!Aht2x::decode_measurement(kCal08, Aht2xVariant::Aht21)
                    ->temperature_c.has_value());
 static_assert(!Aht2x::decode_measurement(kCal08, Aht2xVariant::Aht21)
@@ -58,8 +60,20 @@ constexpr bool table_in_order() {
 static_assert(table_in_order());
 static_assert(codecs::aht2x_variant_info(Aht2xVariant::Aht10).init_command ==
               0xE1);
+// The AHT20 follows its May 2021 data sheet, the AHT21 flow. No 0xBE, no
+// 0xBA, 100 ms power up, 10 ms before the trigger, mask 0x18.
 static_assert(codecs::aht2x_variant_info(Aht2xVariant::Aht20).init_command ==
-              0xBE);
+              0);
+static_assert(
+    codecs::aht2x_variant_info(Aht2xVariant::Aht20).soft_reset_command == 0);
+static_assert(codecs::aht2x_variant_info(Aht2xVariant::Aht20).power_up_ms ==
+              100);
+static_assert(codecs::aht2x_variant_info(Aht2xVariant::Aht20).pre_trigger_ms ==
+              10);
+static_assert(codecs::aht2x_variant_info(Aht2xVariant::Aht20).calibrated_mask ==
+              0x18);
+static_assert(Aht2x::kAht20ManualInitialize[0] == 0xBE);
+static_assert(Aht2x::kAht20ManualSoftReset[0] == 0xBA);
 static_assert(codecs::aht2x_variant_info(Aht2xVariant::Aht21).init_command ==
               0);
 static_assert(!codecs::aht2x_variant_info(Aht2xVariant::Aht10).has_crc);
@@ -111,7 +125,9 @@ void measure_every_variant() {
     CHECK((bus.writes.back().bytes == Bytes{0xAC, 0x33, 0x00}));
     CHECK(bus.delays.back() == 80);
     CHECK(bus.read_lengths.back() == (crc ? 7u : 6u));
-    if (variant == Aht2xVariant::Aht21)
+    if (variant == Aht2xVariant::Aht10)
+      CHECK((bus.delays == std::vector<std::uint32_t>{80}));
+    else
       CHECK((bus.delays == std::vector<std::uint32_t>{10, 80}));
   }
 }
@@ -150,14 +166,23 @@ void calibration() {
   CHECK(aht20.ensure_calibrated());
   CHECK(ready.writes.empty());
 
-  // AHT20 uncalibrated: 0xBE 0x08 0x00, wait 10 ms, read again.
+  // AHT20 with 0x08 only: the May 2021 data sheet needs 0x18 and gives no
+  // command for it, so nothing is written, never 0xBE.
   FakeBus init;
   Aht2x fresh(init.io(), Aht2xVariant::Aht20);
-  init.reply(0x38, {0x10});
-  init.reply(0x38, {0x18});
-  CHECK(fresh.ensure_calibrated());
-  CHECK((init.writes.back().bytes == Bytes{0xBE, 0x08, 0x00}));
-  CHECK((init.delays == std::vector<std::uint32_t>{10}));
+  init.reply(0x38, {0x08});
+  CHECK(fresh.ensure_calibrated().error() == Aht2xError::Uncalibrated);
+  CHECK(init.writes.empty());
+  CHECK(init.delays.empty());
+
+  // AHT10 calibrates with 0xE1 0x08 0x00, waits 10 ms and reads again.
+  FakeBus first;
+  Aht2x aht10_ok(first.io(), Aht2xVariant::Aht10);
+  first.reply(0x38, {0x00});
+  first.reply(0x38, {0x08});
+  CHECK(aht10_ok.ensure_calibrated());
+  CHECK((first.writes.back().bytes == Bytes{0xE1, 0x08, 0x00}));
+  CHECK((first.delays == std::vector<std::uint32_t>{10}));
 
   // AHT10 uses 0xE1, and stays uncalibrated here.
   FakeBus old;
@@ -185,12 +210,16 @@ void calibration() {
 
 void soft_reset() {
   FakeBus bus;
-  Aht2x aht20(bus.io(), Aht2xVariant::Aht20);
-  CHECK(aht20.soft_reset());
+  Aht2x aht10(bus.io(), Aht2xVariant::Aht10);
+  CHECK(aht10.soft_reset());
   CHECK((bus.writes.back().bytes == Bytes{0xBA}));
   CHECK(bus.delays.back() == 20);
   bus.nack_next_write();
-  CHECK(aht20.soft_reset().error() == Aht2xError::WriteNack);
+  CHECK(aht10.soft_reset().error() == Aht2xError::WriteNack);
+  const auto writes = bus.writes.size();
+  Aht2x aht20(bus.io(), Aht2xVariant::Aht20);
+  CHECK(aht20.soft_reset().error() == Aht2xError::NotSupported);
+  CHECK(bus.writes.size() == writes);
   Aht2x aht21(bus.io(), Aht2xVariant::Aht21);
   CHECK(aht21.soft_reset().error() == Aht2xError::NotSupported);
   Aht2x unset(codecs::ClimateIo{}, Aht2xVariant::Aht10);

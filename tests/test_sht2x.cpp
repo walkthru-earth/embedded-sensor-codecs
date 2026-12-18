@@ -46,6 +46,49 @@ constexpr std::array<std::uint8_t, 3> kBad{0x68, 0x3A, 0x7D};
 static_assert(Sht2x::decode_word(kBad, Sht2xQuantity::Humidity).error() ==
               Sht2xError::Crc);
 
+// HTU21D diagnostic words, HPC199_6 "Diagnostic Status". All zero (open
+// circuit) and all ones (short circuit) pass the CRC whatever the quantity
+// asked for, and leave the value empty with the raw word kept. They apply
+// to the HTU21D and to Sht2xCompatible, never to a part that is known not to
+// be a HTU21D.
+constexpr std::array<std::uint8_t, 3> kOpen{
+    0x00, 0x00, crc0(std::array<std::uint8_t, 2>{0x00, 0x00})};
+constexpr std::array<std::uint8_t, 3> kShort{
+    0xFF, 0xFF, crc0(std::array<std::uint8_t, 2>{0xFF, 0xFF})};
+static_assert(Sht2x::kDiagnosticOpenCircuit == 0x0000);
+static_assert(Sht2x::kDiagnosticShortCircuit == 0xFFFF);
+static_assert(*Sht2x::decode_word(kOpen, Sht2xQuantity::Humidity,
+                                  Sht2xVariant::Htu21d) == 0x0000);
+static_assert(*Sht2x::decode_word(kOpen, Sht2xQuantity::Temperature,
+                                  Sht2xVariant::Htu21d) == 0x0000);
+static_assert(*Sht2x::decode_word(kShort, Sht2xQuantity::Temperature,
+                                  Sht2xVariant::Htu21d) == 0xFFFF);
+static_assert(*Sht2x::decode_word(kShort, Sht2xQuantity::Humidity) == 0xFFFF);
+static_assert(*Sht2x::decode_word(kOpen, Sht2xQuantity::Humidity) == 0x0000);
+// An SHT21 or Si7021 has no diagnostic words, so the status bits rule.
+static_assert(Sht2x::decode_word(kOpen, Sht2xQuantity::Humidity,
+                                 Sht2xVariant::Sht21)
+                  .error() == Sht2xError::WrongQuantity);
+static_assert(Sht2x::decode_word(kShort, Sht2xQuantity::Temperature,
+                                 Sht2xVariant::Si7021)
+                  .error() == Sht2xError::WrongQuantity);
+static_assert(Sht2x::diagnostic_word(0x0000, Sht2xVariant::Sht2xCompatible));
+static_assert(Sht2x::diagnostic_word(0xFFFF, Sht2xVariant::Htu21d));
+static_assert(!Sht2x::diagnostic_word(0x0000, Sht2xVariant::Sht21));
+static_assert(!Sht2x::diagnostic_word(0xFFFF, Sht2xVariant::Si7013));
+static_assert(!Sht2x::diagnostic_word(0x0001, Sht2xVariant::Htu21d));
+constexpr auto kDiagnosed =
+    Sht2x::decode_values(0x0000, 0xFFFF, Sht2xVariant::Htu21d);
+static_assert(!kDiagnosed.temperature_c &&
+              !kDiagnosed.relative_humidity_percent);
+static_assert(kDiagnosed.raw[0] == 0x0000 && kDiagnosed.raw[1] == 0xFFFF);
+constexpr auto kHalf =
+    Sht2x::decode_values(0x0000, 0x8002, Sht2xVariant::Sht2xCompatible);
+static_assert(!kHalf.temperature_c && kHalf.relative_humidity_percent);
+constexpr auto kSht21Zero =
+    Sht2x::decode_values(0x0000, 0x8002, Sht2xVariant::Sht21);
+static_assert(kSht21Zero.temperature_c && *kSht21Zero.temperature_c == -46.85f);
+
 // Formulas, SHT21 datasheet 6.1 and 6.2. The status bits are cleared.
 static_assert(Sht2x::relative_humidity_percent(0x0002) == -6.0f);
 static_assert(Sht2x::temperature_c(0x0003) == -46.85f);
@@ -65,6 +108,22 @@ static_assert(
     codecs::sht2x_variant_info(Sht2xVariant::Htu21d).temperature_ms[0] == 50);
 static_assert(
     !codecs::sht2x_variant_info(Sht2xVariant::Si7020).times_from_datasheet);
+// Si7013-A20 table 2 matches the Si7021 times.
+static_assert(
+    codecs::sht2x_variant_info(Sht2xVariant::Si7013).times_from_datasheet);
+static_assert(codecs::sht2x_variant_info(Sht2xVariant::Si7013).humidity_ms ==
+              codecs::sht2x_variant_info(Sht2xVariant::Si7021).humidity_ms);
+static_assert(codecs::sht2x_variant_info(Sht2xVariant::Si7013).temperature_ms ==
+              codecs::sht2x_variant_info(Sht2xVariant::Si7021).temperature_ms);
+
+// Addresses. 0x41 is a Si7013 with AD0 high, nothing else.
+static_assert(Sht2x::kAddresses[0] == 0x40 && Sht2x::kAddresses[1] == 0x41);
+static_assert(Sht2x::valid_address(0x41));
+static_assert(!Sht2x::valid_address(0x42));
+static_assert(Sht2x::valid_address(0x41, Sht2xVariant::Si7013));
+static_assert(!Sht2x::valid_address(0x41, Sht2xVariant::Si7021));
+static_assert(!Sht2x::valid_address(0x41, Sht2xVariant::Sht2xCompatible));
+static_assert(Sht2x::valid_address(0x40, Sht2xVariant::Si7013));
 static_assert(codecs::sht2x_variant_info(static_cast<Sht2xVariant>(0))
                   .variant == Sht2xVariant::Sht2xCompatible);
 
@@ -96,6 +155,9 @@ static_assert(Sht2x::variant_from_id(0x0D) == Sht2xVariant::Si7013);
 static_assert(Sht2x::variant_from_id(0x14) == Sht2xVariant::Si7020);
 static_assert(Sht2x::variant_from_id(0x15) == Sht2xVariant::Si7021);
 static_assert(Sht2x::variant_from_id(0xFF) == Sht2xVariant::Sht2xCompatible);
+// Si7006 and engineering samples (Si7021-A20 5.3) fall back as well.
+static_assert(Sht2x::variant_from_id(0x06) == Sht2xVariant::Sht2xCompatible);
+static_assert(Sht2x::variant_from_id(0x00) == Sht2xVariant::Sht2xCompatible);
 
 std::uint8_t crc_of(std::initializer_list<std::uint8_t> bytes) {
   std::uint8_t crc = 0x00;
@@ -134,7 +196,7 @@ void variant_names() {
     CHECK(codecs::sht2x_capabilities(variant).relative_humidity_percent);
   }
   CHECK(codecs::sht2x_variant_name(static_cast<Sht2xVariant>(0)) == "unknown");
-  for (int e = 1; e <= 8; ++e)
+  for (int e = 1; e <= 9; ++e)
     CHECK(std::string_view(codecs::sht2x_error_name(
               static_cast<Sht2xError>(e))) != "unknown");
 }
@@ -203,6 +265,88 @@ void identify_sht2x() {
   refused.nack_next_write();
   const auto no_fw = Sht2x::identify(refused.io());
   CHECK(no_fw && no_fw->variant == Sht2xVariant::Sht2xCompatible);
+}
+
+void identify_si7013_at_0x41() {
+  FakeBus bus;
+  bus.reply(0x41, second_pairwise(0x0D, 0xFF, 0xAB, 0xCD));
+  bus.reply(0x41, first_own({0x01, 0x02, 0x03, 0x04}));
+  bus.reply(0x41, {0xFF});
+  const auto identity = Sht2x::identify(bus.io(), 0x41);
+  CHECK(identity && identity->variant == Sht2xVariant::Si7013);
+  CHECK(bus.writes.size() == 3);
+  for (const auto &write : bus.writes)
+    CHECK(write.address == 0x41);
+
+  // A Si7021 id at 0x41 cannot be right, the Si7021 has only 0x40.
+  FakeBus wrong;
+  wrong.reply(0x41, second_pairwise(0x15, 0xFF, 0xAB, 0xCD));
+  wrong.reply(0x41, first_own({0x01, 0x02, 0x03, 0x04}));
+  wrong.reply(0x41, {0xFF});
+  CHECK(Sht2x::identify(wrong.io(), 0x41).error() == Sht2xError::Unrecognized);
+  // An SHT2x-like id at 0x41 too.
+  FakeBus sht;
+  sht.reply(0x41, second_cumulative(0x01, 0x12, 0x00, 0x80));
+  sht.reply(0x41, first_cumulative({0x76, 0x54, 0x32, 0x10}));
+  CHECK(Sht2x::identify(sht.io(), 0x41).error() == Sht2xError::Unrecognized);
+
+  // Any other address is refused before any traffic.
+  FakeBus none;
+  CHECK(Sht2x::identify(none.io(), 0x42).error() == Sht2xError::BadAddress);
+  CHECK(none.writes.empty());
+
+  // A Si7013 driver at 0x41 talks to 0x41.
+  FakeBus run;
+  Sht2x si7013(run.io(), Sht2xVariant::Si7013, 0x41);
+  run.reply(0x41, {0x4E, 0x85, 0x6B});
+  run.reply(0x41, {0x68, 0x3A, 0x7C});
+  CHECK(si7013.measure());
+  CHECK(run.writes.size() == 2 && run.writes[0].address == 0x41 &&
+        run.writes[1].address == 0x41);
+  CHECK((run.delays == std::vector<std::uint32_t>{11, 23}));
+  run.reply(0x41, {0x3A});
+  CHECK(si7013.read_user_register());
+  CHECK(si7013.soft_reset());
+  CHECK(run.writes.back().address == 0x41);
+
+  // 0x41 with any other variant gives BadAddress and no traffic.
+  FakeBus refused;
+  Sht2x not_si7013(refused.io(), Sht2xVariant::Si7021, 0x41);
+  CHECK(not_si7013.measure().error() == Sht2xError::BadAddress);
+  CHECK(not_si7013.read_user_register().error() == Sht2xError::BadAddress);
+  CHECK(not_si7013.write_user_register({.raw = 0x3A}).error() ==
+        Sht2xError::BadAddress);
+  CHECK(not_si7013.soft_reset().error() == Sht2xError::BadAddress);
+  Sht2x compatible(refused.io(), Sht2xVariant::Sht2xCompatible, 0x41);
+  CHECK(compatible.measure().error() == Sht2xError::BadAddress);
+  CHECK(refused.writes.empty());
+}
+
+void diagnostics() {
+  // HTU21D open circuit on temperature, short circuit on humidity.
+  FakeBus bus;
+  Sht2x htu21d(bus.io(), Sht2xVariant::Htu21d);
+  bus.reply(0x40, Bytes(kOpen.begin(), kOpen.end()));
+  bus.reply(0x40, Bytes(kShort.begin(), kShort.end()));
+  const auto values = htu21d.measure();
+  CHECK(values);
+  CHECK(!values->temperature_c && !values->relative_humidity_percent);
+  CHECK(values->raw[0] == 0x0000 && values->raw[1] == 0xFFFF);
+
+  // The same through Sht2xCompatible, which may be a HTU21D.
+  FakeBus any;
+  Sht2x compatible(any.io());
+  any.reply(0x40, Bytes(kShort.begin(), kShort.end()));
+  any.reply(0x40, {0x68, 0x3A, 0x7C});
+  const auto mixed = compatible.measure();
+  CHECK(mixed && !mixed->temperature_c && mixed->relative_humidity_percent);
+  CHECK(mixed->raw[0] == 0xFFFF);
+
+  // An SHT21 never treats them as diagnostics.
+  FakeBus sht;
+  Sht2x sht21(sht.io(), Sht2xVariant::Sht21);
+  sht.reply(0x40, Bytes(kShort.begin(), kShort.end()));
+  CHECK(sht21.measure().error() == Sht2xError::WrongQuantity);
 }
 
 void identify_failures() {
@@ -332,6 +476,8 @@ int main() {
   variant_names();
   identify_silabs();
   identify_sht2x();
+  identify_si7013_at_0x41();
+  diagnostics();
   identify_failures();
   measure();
   registers_and_reset();

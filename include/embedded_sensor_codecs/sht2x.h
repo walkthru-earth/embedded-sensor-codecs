@@ -2,14 +2,19 @@
 
 // Sensirion SHT2x (SHT20, SHT21, SHT25) and the parts that took over its
 // command set, TE (MEAS) HTU21D and Silicon Labs Si7013, Si7020 and Si7021,
-// over I2C at 0x40. Header only and bus agnostic. Written from
+// over I2C at 0x40, and 0x41 for a Si7013 with AD0 high. Header only and bus
+// agnostic. Written from
 //   SHT20, SHT21 and SHT25 datasheets version 5 (October 2022), sections 5
 //   and 6, tables 6 to 8,
 //   Sensirion application notes "SHT2x CRC Calculation" and "SHT2x
 //   Electronic Identification Code" version 1.1 (October 2009),
-//   HTU21D(F) datasheet HPC199_3 (October 2013),
+//   HTU21D(F) datasheet HPC199_6 (October 2014), which adds the
+//   "Diagnostic Status" paragraph, and HPC199_3 (October 2013),
 //   Si7021-A20 datasheet revision 1.2, sections 5 and 6, tables 2 and 11
-//   to 13.
+//   to 13,
+//   Si7013-A20 datasheet revision 1.3, table 2 and section 5 with table 13
+//   (pages 1 to 25 only, the copy read ends before the heater and serial
+//   number sections).
 // No vendor driver code is copied.
 //
 // Framing. A command is one byte, or two for the electronic id and the
@@ -21,11 +26,28 @@
 // read header until the result is ready (SHT21 datasheet 5.4, Si7021-A20
 // 5.1).
 //
+// Diagnostic words. The HTU21D marks two words that are not measurements
+// (HPC199_6 "Diagnostic Status"). All bits 0, status 00, is an open
+// circuit. All bits 1, status 11, is a short circuit. Both are read as
+// diagnostics for the HTU21D and for Sht2xCompatible, which may be a
+// HTU21D. Their values stay empty and the raw word is kept. The SHT2x and
+// Si70xx documents define no such words, so for those parts the words
+// decode as values.
+//
+// Heater. None of the SHT2x, HTU21D or Si70xx datasheets read gives a duty
+// cycle or on-time limit for the heater, so this header sets none. The
+// heater commands write the user register and, on a Si70xx, the heater
+// control register. identify() never sends them.
+//
 // Who can be told apart. Only the Si70xx parts name themselves, in byte
 // SNB_3 of the electronic id (Si7021-A20 5.3). SHT20, SHT21, SHT25 and the
 // HTU21D share the address, the commands and the formulas, and none of the
 // documents read gives a way to tell them apart, so identify() reports
-// Sht2xVariant::Sht2xCompatible for all four. climate_identify.h holds
+// Sht2xVariant::Sht2xCompatible for all four. Any SNB_3 other than the
+// three Si70xx values falls back to Sht2xCompatible too. That covers a
+// Si7006, which reports 0x06, and engineering samples, which report 0x00
+// or 0xFF (Si7021-A20 5.3). The fallback is safe because Sht2xCompatible
+// uses the longest waits and no Si70xx-only command. climate_identify.h holds
 // identify_0x40(), which also checks for a TI HDC1080.
 
 #include "embedded_sensor_codecs/climate_common.h"
@@ -89,8 +111,11 @@ enum class [[nodiscard]] Sht2xError : std::uint8_t {
   NotSupported = 6, // the variant has no such command (Si70xx only)
   BadArgument = 7,  // a heater level above 15
   // identify() got an electronic id that passed no CRC reading, so the part
-  // at 0x40 is not one of these
+  // at 0x40 is not one of these. At 0x41, a part that is not a Si7013.
   Unrecognized = 8,
+  // Not 0x40 or 0x41, or 0x41 for a variant other than Si7013, no bus
+  // traffic
+  BadAddress = 9,
 };
 
 [[nodiscard]] constexpr const char *
@@ -112,6 +137,8 @@ sht2x_error_name(Sht2xError error) noexcept {
     return "bad-argument";
   case Sht2xError::Unrecognized:
     return "unrecognized";
+  case Sht2xError::BadAddress:
+    return "bad-address";
   }
   return "unknown";
 }
@@ -150,9 +177,12 @@ struct Sht2xVariantInfo {
 //   Si7021-A20 table 2. A humidity measurement also converts temperature
 //   (note 1), so the humidity time is tCONV(RH) + tCONV(T) at the paired
 //   resolution. Power up is the full temperature range maximum.
-//   Si7013 and Si7020 have no datasheet in the sources. Their rows take the
-//   longest value known for the family, the SHT2x times and the Si7021 power
-//   up, and say so in times_from_datasheet.
+//   Si7013-A20 table 2 gives the same conversion, power up (25 ms at 25 C,
+//   80 ms full range) and reset (15 ms) times as the Si7021, so its row is
+//   the Si7021 row.
+//   Si7020 has no datasheet in the sources. Its row takes the longest value
+//   known for the family, the SHT2x times and the Si7021 power up, and says
+//   so in times_from_datasheet.
 // Sht2xCompatible may be any of SHT20, SHT21, SHT25 or HTU21D, so it takes
 // the SHT2x times, which are the longer.
 static constexpr std::array<Sht2xVariantInfo, 8> kSht2xVariants{{
@@ -194,10 +224,10 @@ static constexpr std::array<Sht2xVariantInfo, 8> kSht2xVariants{{
     {.variant = Sht2xVariant::Si7013,
      .power_up_ms = 80,
      .soft_reset_ms = 15,
-     .humidity_ms = {29, 4, 9, 15},
-     .temperature_ms = {85, 22, 43, 11},
+     .humidity_ms = {23, 7, 11, 10},
+     .temperature_ms = {11, 4, 7, 3},
      .silabs_commands = true,
-     .times_from_datasheet = false},
+     .times_from_datasheet = true},
     {.variant = Sht2xVariant::Si7020,
      .power_up_ms = 80,
      .soft_reset_ms = 15,
@@ -205,7 +235,8 @@ static constexpr std::array<Sht2xVariantInfo, 8> kSht2xVariants{{
      .temperature_ms = {85, 22, 43, 11},
      .silabs_commands = true,
      .times_from_datasheet = false},
-    // 12+10.8, 3.1+3.8, 4.5+6.2, 7+2.4 and 10.8, 3.8, 6.2, 2.4 ms
+    // 12+10.8, 3.1+3.8, 4.5+6.2, 7+2.4 and 10.8, 3.8, 6.2, 2.4 ms, the same
+    // in Si7021-A20 and Si7013-A20 table 2
     {.variant = Sht2xVariant::Si7021,
      .power_up_ms = 80,
      .soft_reset_ms = 15,
@@ -278,7 +309,8 @@ struct Sht2xUserRegister {
                 (raw & ~kResolutionMask) | sht2x_resolution_bits(resolution))};
   }
   // Heater encoder. SHT21 about 5.5 mW for 0.5 to 1.5 C (table 8 note).
-  // Si70xx current set by the heater control register.
+  // Si70xx current set by the heater control register. No datasheet read
+  // gives a duty cycle or on-time limit, see the header comment.
   [[nodiscard]] constexpr Sht2xUserRegister
   with_heater(bool on) const noexcept {
     return {.raw = static_cast<std::uint8_t>(on ? (raw | kHeaterOn)
@@ -300,7 +332,8 @@ struct Sht2xIdentity {
 };
 
 // One temperature and one humidity measurement. Raw words keep the two
-// status bits. relative_humidity_percent is the formula value and may lie a
+// status bits. A diagnostic word (see the header comment) leaves its value
+// empty. relative_humidity_percent is the formula value and may lie a
 // little outside 0 to 100, see crop_relative_humidity_percent().
 struct Sht2xValues {
   std::array<std::uint16_t, 2> raw{}; // temperature word, humidity word
@@ -310,10 +343,23 @@ struct Sht2xValues {
 
 class Sht2x {
 public:
-  // Every part here has the one address 0x40 (SHT21 datasheet 5.3,
-  // HTU21D, Si7021-A20 table 11).
-  static constexpr std::array<std::uint8_t, 1> kAddresses{0x40};
+  // 0x40 for every part (SHT21 datasheet 5.3, HTU21D, Si7021-A20 table
+  // 11). A Si7013 uses 0x41 when its AD0/VOUT pin is high at power up
+  // (Si7013-A20 section 5, table 13). No other part here uses 0x41.
+  static constexpr std::array<std::uint8_t, 2> kAddresses{0x40, 0x41};
   static constexpr std::uint8_t kAddress = 0x40;
+  static constexpr std::uint8_t kAddressSi7013Ad0High = 0x41;
+
+  [[nodiscard]] static constexpr bool
+  valid_address(std::uint8_t address) noexcept {
+    return address == kAddress || address == kAddressSi7013Ad0High;
+  }
+  // 0x41 is valid only for a Si7013.
+  [[nodiscard]] static constexpr bool
+  valid_address(std::uint8_t address, Sht2xVariant variant) noexcept {
+    return address == kAddress || (address == kAddressSi7013Ad0High &&
+                                   variant == Sht2xVariant::Si7013);
+  }
 
   // SHT21 datasheet table 6 and Si7021-A20 table 11.
   static constexpr std::uint8_t kMeasureTemperatureHold = 0xE3;
@@ -363,18 +409,54 @@ public:
     return -6.0f + 125.0f * ticks / 65536.0f;
   }
 
+  // HTU21D diagnostic words, HPC199_6 "Diagnostic Status".
+  static constexpr std::uint16_t kDiagnosticOpenCircuit = 0x0000;
+  static constexpr std::uint16_t kDiagnosticShortCircuit = 0xFFFF;
+
+  // True for the variants whose datasheet defines the diagnostic words, the
+  // HTU21D and Sht2xCompatible, which may be a HTU21D.
+  [[nodiscard]] static constexpr bool
+  has_diagnostic_words(Sht2xVariant variant) noexcept {
+    return variant == Sht2xVariant::Htu21d ||
+           variant == Sht2xVariant::Sht2xCompatible;
+  }
+  [[nodiscard]] static constexpr bool
+  diagnostic_word(std::uint16_t word, Sht2xVariant variant) noexcept {
+    return has_diagnostic_words(variant) &&
+           (word == kDiagnosticOpenCircuit || word == kDiagnosticShortCircuit);
+  }
+
   // A 3-byte measurement reply. Checks the CRC and that status bit 1 names
-  // the quantity asked for.
+  // the quantity asked for. A diagnostic word of `variant` is returned
+  // as it is, since its status bits name no quantity.
   [[nodiscard]] static constexpr std::expected<std::uint16_t, Sht2xError>
-  decode_word(std::span<const std::uint8_t, 3> bytes,
-              Sht2xQuantity quantity) noexcept {
+  decode_word(std::span<const std::uint8_t, 3> bytes, Sht2xQuantity quantity,
+              Sht2xVariant variant = Sht2xVariant::Sht2xCompatible) noexcept {
     if (climate_crc8(bytes.first<2>(), kCrcInit) != bytes[2])
       return std::unexpected(Sht2xError::Crc);
     const auto word = static_cast<std::uint16_t>((bytes[0] << 8) | bytes[1]);
+    if (diagnostic_word(word, variant))
+      return word;
     const bool humidity = (word & 0x0002u) != 0;
     if (humidity != (quantity == Sht2xQuantity::Humidity))
       return std::unexpected(Sht2xError::WrongQuantity);
     return word;
+  }
+
+  // Values from two words that decode_word() accepted. A diagnostic word
+  // leaves its value empty and keeps the raw word.
+  [[nodiscard]] static constexpr Sht2xValues
+  decode_values(std::uint16_t temperature_word, std::uint16_t humidity_word,
+                Sht2xVariant variant) noexcept {
+    Sht2xValues values{.raw = {temperature_word, humidity_word},
+                       .temperature_c = std::nullopt,
+                       .relative_humidity_percent = std::nullopt};
+    if (!diagnostic_word(temperature_word, variant))
+      values.temperature_c = temperature_c(temperature_word);
+    if (!diagnostic_word(humidity_word, variant))
+      values.relative_humidity_percent =
+          relative_humidity_percent(humidity_word);
+    return values;
   }
 
   // Second electronic id access, 6 bytes. The SHT2x note and the Si7021
@@ -460,7 +542,9 @@ public:
     return static_cast<std::uint8_t>((current & 0xF0u) | level);
   }
 
-  // Reads the electronic id and returns the variant and the 64-bit serial.
+  // Reads the electronic id at `address` and returns the variant and the
+  // 64-bit serial. At 0x41 only a Si7013 is accepted, anything else gives
+  // Unrecognized.
   //   1. write 0xFC 0xC9, read 6. A CRC that fits no reading gives
   //      Unrecognized.
   //   2. write 0xFA 0x0F, read 8.
@@ -469,30 +553,32 @@ public:
   // Nothing is configured. Step 3 exists because an SHT2x serial byte SNC_1
   // could hold 0x0D, 0x14 or 0x15 by chance, so the id byte alone is not
   // proof. The SHT2x documents do not say what an SHT2x does with 0x84 0xB8,
-  // which is the one risk left. A HTU21D datasheet HPC199_3 mentions an
-  // electronic id but does not give its commands, so a HTU21D that NACKs
-  // step 1 is reported as WriteNack. What these writes do to a TI HDC1080 or
-  // INA219 at 0x40 is in climate_identify.h. Any other device at 0x40 also
+  // which is the one risk left. The HTU21D datasheets HPC199_3 and HPC199_6
+  // mention an electronic id but do not give its commands, so a HTU21D that
+  // NACKs step 1 is reported as WriteNack. What these writes do to a TI HDC1080
+  // or INA219 at 0x40 is in climate_identify.h. Any other device at 0x40 also
   // receives these writes, so call this only when the board says 0x40 is
   // free. A part with a writable register 0xFC, such as an ES7210 audio
   // codec, would take step 1 as a register write.
   [[nodiscard]] static std::expected<Sht2xIdentity, Sht2xError>
-  identify(const ClimateIo &io) noexcept {
+  identify(const ClimateIo &io, std::uint8_t address = kAddress) noexcept {
     if (!climate_io_ready(io))
       return std::unexpected(Sht2xError::IoUnset);
+    if (!valid_address(address))
+      return std::unexpected(Sht2xError::BadAddress);
     std::array<std::uint8_t, 6> second{};
-    if (!io.write(io.context, kAddress, kReadIdSecond))
+    if (!io.write(io.context, address, kReadIdSecond))
       return std::unexpected(Sht2xError::WriteNack);
     io.delay_ms(io.context, kIdWaitMs);
-    if (!io.read(io.context, kAddress, second))
+    if (!io.read(io.context, address, second))
       return std::unexpected(Sht2xError::ReadNack);
     if (!id_second_valid(second))
       return std::unexpected(Sht2xError::Unrecognized);
     std::array<std::uint8_t, 8> first{};
-    if (!io.write(io.context, kAddress, kReadIdFirst))
+    if (!io.write(io.context, address, kReadIdFirst))
       return std::unexpected(Sht2xError::WriteNack);
     io.delay_ms(io.context, kIdWaitMs);
-    if (!io.read(io.context, kAddress, first))
+    if (!io.read(io.context, address, first))
       return std::unexpected(Sht2xError::ReadNack);
     if (!id_first_valid(first))
       return std::unexpected(Sht2xError::Unrecognized);
@@ -501,10 +587,10 @@ public:
     std::optional<std::uint8_t> firmware;
     if (variant != Sht2xVariant::Sht2xCompatible) {
       std::array<std::uint8_t, 1> revision{};
-      bool answered = io.write(io.context, kAddress, kReadFirmwareRevision);
+      bool answered = io.write(io.context, address, kReadFirmwareRevision);
       if (answered) {
         io.delay_ms(io.context, kIdWaitMs);
-        answered = io.read(io.context, kAddress, revision);
+        answered = io.read(io.context, address, revision);
       }
       if (answered &&
           (revision[0] == kFirmware1p0 || revision[0] == kFirmware2p0))
@@ -512,6 +598,8 @@ public:
       else
         variant = Sht2xVariant::Sht2xCompatible;
     }
+    if (!valid_address(address, variant))
+      return std::unexpected(Sht2xError::Unrecognized);
     const bool silabs = variant != Sht2xVariant::Sht2xCompatible;
     return Sht2xIdentity{.variant = variant,
                          .serial = serial_from_id(first, second, silabs),
@@ -519,10 +607,13 @@ public:
   }
 
   // Borrows `io` for the driver's life. `variant` sets the waits and which
-  // commands are allowed. Sht2xCompatible is always safe.
+  // commands are allowed. Sht2xCompatible is always safe at 0x40. Every call
+  // returns BadAddress when `address` does not fit `variant`, 0x41 needs
+  // Si7013.
   constexpr Sht2x(const ClimateIo &io,
-                  Sht2xVariant variant = Sht2xVariant::Sht2xCompatible) noexcept
-      : io_(io), variant_(variant) {}
+                  Sht2xVariant variant = Sht2xVariant::Sht2xCompatible,
+                  std::uint8_t address = kAddress) noexcept
+      : io_(io), variant_(variant), address_(address) {}
 
   // One temperature then one humidity measurement at `resolution`, which
   // must match the user register (reset value Rh12T14).
@@ -535,18 +626,15 @@ public:
     const auto humidity = measure_word(Sht2xQuantity::Humidity, resolution);
     if (!humidity)
       return std::unexpected(humidity.error());
-    return Sht2xValues{
-        .raw = {*temperature, *humidity},
-        .temperature_c = temperature_c(*temperature),
-        .relative_humidity_percent = relative_humidity_percent(*humidity),
-    };
+    return decode_values(*temperature, *humidity, variant_);
   }
 
-  // One no hold measurement. Returns the raw word with its status bits.
+  // One no hold measurement. Returns the raw word with its status bits, or
+  // a diagnostic word as it came.
   [[nodiscard]] std::expected<std::uint16_t, Sht2xError>
   measure_word(Sht2xQuantity quantity, Sht2xResolution resolution) noexcept {
-    if (!climate_io_ready(io_))
-      return std::unexpected(Sht2xError::IoUnset);
+    if (const auto ok = ready(); !ok)
+      return std::unexpected(ok.error());
     const Sht2xVariantInfo &info = sht2x_variant_info(variant_);
     const std::size_t index = static_cast<std::size_t>(resolution) - 1;
     const bool humidity = quantity == Sht2xQuantity::Humidity;
@@ -556,13 +644,13 @@ public:
         index < 4
             ? (humidity ? info.humidity_ms[index] : info.temperature_ms[index])
             : (humidity ? info.humidity_ms[0] : info.temperature_ms[0]);
-    if (!io_.write(io_.context, kAddress, command))
+    if (!io_.write(io_.context, address_, command))
       return std::unexpected(Sht2xError::WriteNack);
     io_.delay_ms(io_.context, wait);
     std::array<std::uint8_t, 3> bytes{};
-    if (!io_.read(io_.context, kAddress, bytes))
+    if (!io_.read(io_.context, address_, bytes))
       return std::unexpected(Sht2xError::ReadNack);
-    return decode_word(bytes, quantity);
+    return decode_word(bytes, quantity, variant_);
   }
 
   [[nodiscard]] std::expected<Sht2xUserRegister, Sht2xError>
@@ -573,7 +661,8 @@ public:
     return Sht2xUserRegister{.raw = *value};
   }
 
-  // Writes a value made from read_user_register() with the encoders above.
+  // Writes the user register. Use a value made from read_user_register()
+  // with the encoders above. This changes the part's resolution and heater.
   [[nodiscard]] std::expected<void, Sht2xError>
   write_user_register(Sht2xUserRegister value) noexcept {
     return write_byte(kWriteUserRegister, value.raw);
@@ -588,7 +677,10 @@ public:
   }
 
   // Si70xx only. Reads the register, sets the level, writes it back. The
-  // heater runs only while the user register heater bit is set.
+  // heater runs only while the user register heater bit is set. No duty
+  // limit is documented. Si7021-A20 register 2 gives the bits. For the
+  // Si7013 the same commands are listed (Si7013-A20 table 14, user register
+  // 3), but its register layout is in pages not read.
   [[nodiscard]] std::expected<void, Sht2xError>
   set_heater_level(std::uint8_t level) noexcept {
     const auto current = read_heater_control();
@@ -603,41 +695,50 @@ public:
   // Soft reset, then waits the variant's reset time. Resets the user
   // register except the heater bit (SHT21 datasheet 5.5).
   [[nodiscard]] std::expected<void, Sht2xError> soft_reset() noexcept {
-    if (!climate_io_ready(io_))
-      return std::unexpected(Sht2xError::IoUnset);
+    if (const auto ok = ready(); !ok)
+      return std::unexpected(ok.error());
     const std::array<std::uint8_t, 1> command{kSoftReset};
-    if (!io_.write(io_.context, kAddress, command))
+    if (!io_.write(io_.context, address_, command))
       return std::unexpected(Sht2xError::WriteNack);
     io_.delay_ms(io_.context, sht2x_variant_info(variant_).soft_reset_ms);
     return {};
   }
 
 private:
-  [[nodiscard]] std::expected<std::uint8_t, Sht2xError>
-  read_byte(std::uint8_t command) noexcept {
+  [[nodiscard]] std::expected<void, Sht2xError> ready() const noexcept {
     if (!climate_io_ready(io_))
       return std::unexpected(Sht2xError::IoUnset);
+    if (!valid_address(address_, variant_))
+      return std::unexpected(Sht2xError::BadAddress);
+    return {};
+  }
+
+  [[nodiscard]] std::expected<std::uint8_t, Sht2xError>
+  read_byte(std::uint8_t command) noexcept {
+    if (const auto ok = ready(); !ok)
+      return std::unexpected(ok.error());
     const std::array<std::uint8_t, 1> bytes{command};
-    if (!io_.write(io_.context, kAddress, bytes))
+    if (!io_.write(io_.context, address_, bytes))
       return std::unexpected(Sht2xError::WriteNack);
     std::array<std::uint8_t, 1> value{};
-    if (!io_.read(io_.context, kAddress, value))
+    if (!io_.read(io_.context, address_, value))
       return std::unexpected(Sht2xError::ReadNack);
     return value[0];
   }
 
   [[nodiscard]] std::expected<void, Sht2xError>
   write_byte(std::uint8_t command, std::uint8_t value) noexcept {
-    if (!climate_io_ready(io_))
-      return std::unexpected(Sht2xError::IoUnset);
+    if (const auto ok = ready(); !ok)
+      return std::unexpected(ok.error());
     const std::array<std::uint8_t, 2> bytes{command, value};
-    if (!io_.write(io_.context, kAddress, bytes))
+    if (!io_.write(io_.context, address_, bytes))
       return std::unexpected(Sht2xError::WriteNack);
     return {};
   }
 
   ClimateIo io_;
   Sht2xVariant variant_;
+  std::uint8_t address_;
 };
 
 } // namespace embedded_sensor_codecs

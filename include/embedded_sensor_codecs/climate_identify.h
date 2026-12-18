@@ -133,9 +133,13 @@ sht_pair(const ClimateIo &io, std::uint8_t address) noexcept {
 //      stretching, SHT3x eID application note table 1), read 6, twice.
 //   2. Only if step 1 failed, Sht4x::identify. Write 0x89 (SHT4x serial
 //      number, SHT4x datasheet 7.3 table 8), read 6, twice.
-// The SHT3x goes first because its command has two bytes that the SHT4x
-// does not list, while 0x89 is half of a 16-bit SHT3x command. Neither
-// datasheet says how the part reacts to the other's bytes. Both commands
+// Either order sends one family bytes it does not list. 0x36 is not in the
+// SHT4x command table, and 0x89 alone is not a complete SHT3x command,
+// since every SHT3x command in its datasheet and eID note has 16 bits and
+// none starts with 0x89. The SHT3x goes first because it holds more state
+// (periodic mode and heater, datasheet 4.5 and 4.10), so it gets 0x89 only
+// after its own read has failed. Neither datasheet says how the part
+// reacts to the other's bytes. Both commands
 // only read, so the worst outcome is a failed read, which the CRC and the
 // second read catch. An SHT3x in periodic mode refuses step 1 and the
 // helper reports Unrecognized. Send Sht3x::kBreak first if the board may

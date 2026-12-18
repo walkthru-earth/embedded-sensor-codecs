@@ -155,13 +155,24 @@ void measure_and_config() {
   const auto config = sensor.read_config();
   CHECK(config && config->battery_low() && config->sequence());
   CHECK((bus.writes.back().bytes == Bytes{0x02}));
-  // Reserved bits 14 and 7 to 0 are forced to 0, the reset bit is kept.
-  CHECK(sensor.write_config({.raw = 0xF7FF}));
-  CHECK((bus.writes.back().bytes == Bytes{0x02, 0xB7, 0x00}));
+  // Reserved bits 14 and 7 to 0, read-only BTST and RST are all masked off,
+  // so a raw value can never reset the part.
+  CHECK(sensor.write_config({.raw = 0xFFFF}));
+  CHECK((bus.writes.back().bytes == Bytes{0x02, 0x37, 0x00}));
+  CHECK(sensor.write_config({.raw = Hdc1080Config::kReset}));
+  CHECK((bus.writes.back().bytes == Bytes{0x02, 0x00, 0x00}));
+  // The reset is its own call, RST then the start-up wait.
+  bus.delays.clear();
+  CHECK(sensor.soft_reset());
+  CHECK((bus.writes.back().bytes == Bytes{0x02, 0x80, 0x00}));
+  CHECK((bus.delays == std::vector<std::uint32_t>{15}));
+  bus.nack_next_write();
+  CHECK(sensor.soft_reset().error() == Hdc1080Error::WriteNack);
 
   Hdc1080 unset(codecs::ClimateIo{});
   CHECK(unset.measure().error() == Hdc1080Error::IoUnset);
   CHECK(unset.read_config().error() == Hdc1080Error::IoUnset);
+  CHECK(unset.soft_reset().error() == Hdc1080Error::IoUnset);
 }
 
 } // namespace

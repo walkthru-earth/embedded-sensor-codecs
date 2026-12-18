@@ -4,8 +4,10 @@
 // over I2C at 0x38, header only and bus agnostic. Written from
 //   AHT10 datasheet (Chinese) version 1.2, A3 20201210, tables 9 and 10,
 //   the read flow on page 8, sections 5.4 and 6,
+//   AHT20 data sheet version 1.0 (May 2021, file V1.0.03), sections 7 and
+//   8, table 9, the current AHT20 document,
 //   AHT20 product manual version 1.1 (2020/04), sections 5 and 6, tables 9
-//   to 11,
+//   to 11, the older AHT20 document,
 //   AHT21 datasheet version 1.0 (May 2021), sections 7 and 8, table 9.
 // No Aosong sample code is copied.
 //
@@ -69,9 +71,9 @@ enum class [[nodiscard]] Aht2xError : std::uint8_t {
   ReadNack = 3,  // the read failed, nothing answers 0x38
   Crc = 4,       // the AHT20 or AHT21 reply failed its CRC-8
   Busy = 5,      // status bit 7, the measurement is not done yet
-  // The calibration bits stay clear. The AHT10 and AHT20 got their
-  // initialize command and still report it. The AHT21 needs a vendor
-  // routine its datasheet does not give.
+  // The calibration bits stay clear. The AHT10 got its initialize command
+  // and still reports it. The AHT20 and AHT21 need a vendor routine their
+  // data sheets do not give.
   Uncalibrated = 6,
   // Something answered at 0x38, but no read-only transaction can say what
   // it is, see the header comment
@@ -122,10 +124,20 @@ struct Aht2xVariantInfo {
 // Rows in Aht2xVariant order.
 //   AHT10 datasheet table 9, read flow and 5.4. Power on wait 40 ms, init
 //   0xE1 (1110'0001), soft reset 0xBA within 20 ms, 6-byte reply with no
-//   CRC. The datasheet
-//   gives no wait after 0xE1. 10 ms, the AHT20 value, is a project choice.
-//   AHT20 manual 5.1, 5.4, 5.5 and table 9. Power on wait 40 ms, init 0xBE
-//   (1011'1110) then 10 ms, soft reset 0xBA within 20 ms, CRC.
+//   CRC. The datasheet gives no wait after 0xE1. 10 ms, the wait the AHT20
+//   manual V1.1 gives after 0xBE, is a project choice.
+//   AHT20 data sheet V1.0 (May 2021) 7.1 and 7.4, the same flow as the
+//   AHT21. Power on wait at least 100 ms, status AND 0x18 must equal 0x18,
+//   wait 10 ms before 0xAC, CRC. The older product manual V1.1 (2020/04)
+//   5.1, 5.4 and 5.5 gave a 40 ms wait, a check of bit 3 alone, initialize
+//   0xBE and soft reset 0xBA. The May 2021 data sheet lists neither 0xBE nor
+//   0xBA. When the check fails it points to a register routine on the
+//   vendor website instead, which is not in any datasheet. So the driver
+//   follows the current document and never sends 0xBE or 0xBA to an AHT20.
+//   The longer waits are safe on a part made to the older manual too. Both
+//   old commands stay below as kAht20ManualInitialize and
+//   kAht20ManualSoftReset, for a board that knows its part follows the
+//   2020 manual and sends them itself.
 //   AHT21 datasheet 7.1 and 7.4. Power on wait at least 100 ms, status AND
 //   0x18 must equal 0x18, wait 10 ms before 0xAC, CRC. It lists no
 //   initialize and no soft reset command.
@@ -140,13 +152,13 @@ static constexpr std::array<Aht2xVariantInfo, 3> kAht2xVariants{{
      .soft_reset_ms = 20,
      .has_crc = false},
     {.variant = Aht2xVariant::Aht20,
-     .power_up_ms = 40,
-     .init_command = 0xBE,
-     .init_wait_ms = 10,
-     .pre_trigger_ms = 0,
-     .calibrated_mask = 0x08,
-     .soft_reset_command = 0xBA,
-     .soft_reset_ms = 20,
+     .power_up_ms = 100,
+     .init_command = 0,
+     .init_wait_ms = 0,
+     .pre_trigger_ms = 10,
+     .calibrated_mask = 0x18,
+     .soft_reset_command = 0,
+     .soft_reset_ms = 0,
      .has_crc = true},
     {.variant = Aht2xVariant::Aht21,
      .power_up_ms = 100,
@@ -166,7 +178,7 @@ aht2x_variant_info(Aht2xVariant variant) noexcept {
                                        : kAht2xVariants[1];
 }
 
-// Status byte, AHT20 table 10, AHT21 table 9, AHT10 table 10.
+// Status byte, AHT20 data sheet table 9, AHT21 table 9, AHT10 table 10.
 struct Aht2xStatus {
   std::uint8_t raw = 0;
 
@@ -194,8 +206,8 @@ struct Aht2xValues {
 
 class Aht2x {
 public:
-  // AHT10 page 8 address figure, AHT20 5.3, AHT21 7.3. The AHT10 has an ADR
-  // pin but its datasheet gives no second address.
+  // AHT10 page 8 address figure, AHT20 data sheet 7.3, AHT21 7.3. The AHT10 has
+  // an ADR pin but its datasheet gives no second address.
   static constexpr std::array<std::uint8_t, 1> kAddresses{0x38};
   static constexpr std::uint8_t kAddress = 0x38;
 
@@ -203,17 +215,23 @@ public:
   static constexpr std::array<std::uint8_t, 3> kTrigger{0xAC, 0x33, 0x00};
   static constexpr std::uint8_t kInitParam1 = 0x08;
   static constexpr std::uint8_t kInitParam2 = 0x00;
-  // Wait after the trigger, 80 ms on all three (AHT20 5.4 step 3, AHT21
-  // 7.4 step 3, AHT10 read flow step 3).
+  // AHT20 product manual V1.1 (2020/04) only, 5.4 step 1 and 5.5. The May
+  // 2021 data sheet drops both, see kAht2xVariants. The driver never sends
+  // them. Wait 10 ms after the initialize and 20 ms after the soft reset.
+  static constexpr std::array<std::uint8_t, 3> kAht20ManualInitialize{
+      0xBE, 0x08, 0x00};
+  static constexpr std::array<std::uint8_t, 1> kAht20ManualSoftReset{0xBA};
+  // Wait after the trigger, 80 ms on all three (AHT20 data sheet 7.4 step 3,
+  // AHT21 7.4 step 3, AHT10 read flow step 3).
   static constexpr std::uint16_t kMeasureMs = 80;
   static constexpr std::uint8_t kCrcInit = 0xFF;
 
-  // Humidity, AHT10 6.1, AHT20 6.1 and AHT21 8.1.
+  // Humidity, AHT10 6.1, AHT20 data sheet 8.1 and AHT21 8.1.
   [[nodiscard]] static constexpr float
   relative_humidity_percent(std::uint32_t signal) noexcept {
     return static_cast<float>(signal) / 1048576.0f * 100.0f;
   }
-  // Temperature, AHT10 6.2, AHT20 6.2 and AHT21 8.2.
+  // Temperature, AHT10 6.2, AHT20 data sheet 8.2 and AHT21 8.2.
   [[nodiscard]] static constexpr float
   temperature_c(std::uint32_t signal) noexcept {
     return static_cast<float>(signal) / 1048576.0f * 200.0f - 50.0f;
@@ -284,8 +302,8 @@ public:
 
   // Power-on check, once after the variant's power_up_ms. Reads the status
   // and, when the calibration bits are clear, sends the initialize command
-  // and reads again. The AHT21 has no such command, so it reports
-  // Uncalibrated.
+  // and reads again. The AHT20 and AHT21 data sheets give no such command,
+  // so they report Uncalibrated.
   [[nodiscard]] std::expected<void, Aht2xError> ensure_calibrated() noexcept {
     const auto status = read_status();
     if (!status)
@@ -337,7 +355,8 @@ public:
     return decode_measurement(bytes, variant_);
   }
 
-  // Soft reset 0xBA (AHT10, AHT20), then waits soft_reset_ms.
+  // Soft reset 0xBA (AHT10 only), then waits soft_reset_ms. NotSupported on
+  // the AHT20 and AHT21, whose current data sheets list no soft reset.
   [[nodiscard]] std::expected<void, Aht2xError> soft_reset() noexcept {
     if (!climate_io_ready(io_))
       return std::unexpected(Aht2xError::IoUnset);

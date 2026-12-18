@@ -99,7 +99,8 @@ struct Hdc1080Config {
   static constexpr std::uint16_t kHumidityMask = 3u << 8;
 
   // Encoder. Bits 14 and 7 to 0 are reserved and must be 0, the reset and
-  // battery bits are left 0. The heater runs only while measuring.
+  // battery bits are left 0. The heater runs only while measuring (8.3.3).
+  // The datasheet gives no duty cycle or on-time limit for it.
   [[nodiscard]] static constexpr Hdc1080Config
   encode(bool heater, bool sequence, Hdc1080TemperatureResolution temperature,
          Hdc1080HumidityResolution humidity) noexcept {
@@ -324,13 +325,37 @@ public:
     return Hdc1080Config{.raw = *word};
   }
 
-  // Writes the configuration register. Reserved bits are forced to 0 as
-  // table 4 requires.
+  // Bits write_config() may set, table 4. Reserved bits 14 and 7 to 0 must
+  // be 0. RST (bit 15) is left out so that a raw value read back or built
+  // by hand can never reset the part, use soft_reset() for that. BTST (bit
+  // 11) is read only and is masked off as well.
+  static constexpr std::uint16_t kConfigWritableMask = 0x3700;
+
+  // Writes the configuration register, heater, mode and resolutions only.
   [[nodiscard]] std::expected<void, Hdc1080Error>
   write_config(Hdc1080Config config) noexcept {
     if (!climate_io_ready(io_))
       return std::unexpected(Hdc1080Error::IoUnset);
-    const auto raw = static_cast<std::uint16_t>(config.raw & 0xBF00u);
+    return write_config_word(
+        static_cast<std::uint16_t>(config.raw & kConfigWritableMask));
+  }
+
+  // Software reset, RST bit 15 of the configuration register (table 4). The
+  // bit clears itself and every other configuration bit returns to its
+  // reset value. The datasheet gives no time for it, so this waits
+  // kStartUpMs, the power-up time, a project choice.
+  [[nodiscard]] std::expected<void, Hdc1080Error> soft_reset() noexcept {
+    if (!climate_io_ready(io_))
+      return std::unexpected(Hdc1080Error::IoUnset);
+    if (const auto written = write_config_word(Hdc1080Config::kReset); !written)
+      return written;
+    io_.delay_ms(io_.context, kStartUpMs);
+    return {};
+  }
+
+private:
+  [[nodiscard]] std::expected<void, Hdc1080Error>
+  write_config_word(std::uint16_t raw) noexcept {
     const std::array<std::uint8_t, 3> bytes{
         kConfigRegister, static_cast<std::uint8_t>(raw >> 8),
         static_cast<std::uint8_t>(raw & 0xFFu)};
@@ -339,7 +364,6 @@ public:
     return {};
   }
 
-private:
   [[nodiscard]] static std::expected<std::uint16_t, Hdc1080Error>
   read_register_at(const ClimateIo &io, std::uint8_t reg) noexcept {
     const std::array<std::uint8_t, 1> pointer{reg};

@@ -187,7 +187,9 @@ public:
   static constexpr Sht3xCommand kReadSerial{0x3682, kCommandGapMs};
   static constexpr std::uint16_t kReadSerialStretch = 0x3780;
   // Heater, datasheet 4.10 table 16. Encoders only, this driver never sends
-  // them. The heater is meant for plausibility checks only.
+  // them. The heater is meant for plausibility checks only. The datasheet
+  // gives its power (table 3, 3.6 to 33 mW) but no duty cycle or on-time
+  // limit.
   static constexpr std::uint16_t kHeaterEnable = 0x306D;
   static constexpr std::uint16_t kHeaterDisable = 0x3066;
 
