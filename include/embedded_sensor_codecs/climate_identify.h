@@ -162,13 +162,16 @@ identify_0x45(const ClimateIo &io) noexcept {
 // Only the SHT4x C parts use 0x46 among the climate families (SHT4x
 // datasheet 7.3 tables 11 and 12). A Bosch BMP581 or BMP585 with SDO low
 // uses 0x46 too (BMP581 5.6, BMP585 5.6). Sht4x::identify() writes 0x89,
-// which a BMP5xx takes as its register pointer. Its register map ends at
-// 0x7E (BMP581 section 7), so 0x89 names no register and nothing is
-// written, but the datasheet does not say what the following 6-byte reads
-// return. A reply must pass every CRC and read the same twice, so it gives
-// Unrecognized unless those undocumented bytes happen to pass both. Never
-// run this on a board that may carry a BMP5xx at 0x46. bosch_identify.h
-// says what the BMP5xx probe does to an SHT4x here.
+// which reaches a BMP58x as register pointer 0x09, because it ignores the
+// MSB of a register address (BMP581 5.6.1, BMP585 5.6.1). 0x09 is an
+// unlisted register between REV_ID 0x02 and CHIP_STATUS 0x11, and a lone
+// address byte writes nothing. The 6-byte read that follows returns
+// registers 0x09 to 0x0E (address increment, BMP581 5.4), which are
+// unlisted and have no documented read side effect. A reply must pass
+// every CRC and read the same twice, so the SHT4x checks should reject
+// those bytes and give Unrecognized. Never run this on a board that may
+// carry a BMP5xx at 0x46. bosch_identify.h says what the BMP5xx probe does
+// to an SHT4x here.
 [[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
 identify_0x46(const ClimateIo &io) noexcept {
   if (!climate_io_ready(io))
