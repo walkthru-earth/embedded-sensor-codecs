@@ -39,7 +39,8 @@
 // right, only commands that sensor's datasheet lists go on the bus. When it
 // is wrong, or when the board does not know, the sensor present gets one
 // command its datasheet does not list. The SEN5x default is a project
-// choice. Its one reply names the member, and the SPS30 has one member only.
+// heuristic. Its one reply names the member, and the SPS30 has one member
+// only.
 //
 // What the sequence does to other devices. A sleeping SPS30 has its I2C
 // interface off (SPS30 datasheet 6.3.5), so it reads as NoAnswer. A register

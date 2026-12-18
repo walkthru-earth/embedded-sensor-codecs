@@ -6,10 +6,13 @@
 //
 //  - Datasheet SEN5x, version 2, March 2022 (the "datasheet"), sections 1 to
 //    6 and tables 1 to 12.
-//  - Application note "Read Mass and Number Concentrations", 11/2022 (the
-//    "PM note"), command 0x0413.
-//  - Application note "How to read RH/T, VOC, and NOx raw signals", v2 D1,
-//    03/2023 (the "raw note"), command 0x03D2.
+//  - Application note "Read Mass and Number Concentrations" (the "PM note"),
+//    command 0x0413. The one page shows no date or version. The SEN55
+//    product page lists it as 11/2022, and the PDF metadata says 2022-02-23.
+//  - Application note "How to read RH/T, VOC, and NOx raw signals" (the "raw
+//    note"), command 0x03D2. The one page shows no date. The file name says
+//    v2 D1, the SEN55 product page lists it as 03/2023, and the PDF metadata
+//    says 2023-06-28.
 //  - The command comments of Sensirion's embedded-i2c-sen5x driver,
 //    sen5x_i2c.h and sen5x_i2c.c at commit 890335056283 (2025-11-05) (the
 //    "Sensirion driver"). Read for facts only, the member list of each
@@ -42,7 +45,8 @@
 //
 // Where the Sensirion driver and the datasheet differ.
 //  - Unknown int16 words of 0x03C4. The datasheet says 0xFFFF, the Sensirion
-//    driver says 0x7FFF. The decode takes both, see kMeasuredFormat.
+//    driver header (sen5x_i2c.h, sen5x_read_measured_values) says 0x7FFF.
+//    The decode takes both, see kMeasuredFormat.
 //  - Waits. The datasheet gives under 20 ms for 0xD014 and 0xD033 and under
 //    100 ms for 0xD304. The Sensirion driver waits 50, 50 and 200 ms. A
 //    longer wait meets both, so this driver waits the longer one.
@@ -372,7 +376,10 @@ struct Sen5xVersion {
 };
 
 // What identify() learns. `variant` is empty for a SEN5x name no source
-// publishes, and `product_name` keeps the text for the log.
+// publishes, and `product_name` keeps the text for the log. It is an
+// optional, so its default is empty and never the value 0. Sen5xVariant has
+// no 0 and never will. Sps30Identity can default to Sps30Variant::Sps30
+// because the SPS30 has one member, while a SEN5x member must be read.
 struct Sen5xIdentity {
   std::optional<Sen5xVariant> variant;
   Sen5xText product_name;
@@ -392,7 +399,7 @@ sen5x_variant_from_name(std::string_view name) noexcept {
 }
 
 // True for a name of the form datasheet 6.1.14 gives, "SEN5x", read as
-// "SEN5" and one digit. That form is a project reading of the datasheet.
+// "SEN5" and one digit. Reading the form that way is a project heuristic.
 [[nodiscard]] constexpr bool
 sen5x_is_family_name(std::string_view name) noexcept {
   return name.size() == 5 && name.starts_with("SEN5") && name[4] >= '0' &&
@@ -441,9 +448,10 @@ public:
 
   // Datasheet table 12 for the ids and times. 6.1.5 asks for 20 ms between
   // Read Measured Values and the read header. The PM note gives 20 ms for
-  // 0x0413. The raw note gives no delay for 0x03D2, the Sensirion driver
-  // waits 20 ms. 0xD014, 0xD033 and 0xD304 wait the longer Sensirion driver
-  // times, see the top of this file. Only 0x0037 is limited to some members,
+  // 0x0413. The raw note gives no delay for 0x03D2. Waiting 20 ms there, as
+  // the Sensirion driver does, is a project heuristic. 0xD014, 0xD033 and
+  // 0xD304 wait the longer Sensirion driver times, also a project heuristic,
+  // see the top of this file. Only 0x0037 is limited to some members,
   // figure 5 and the Sensirion driver.
   static constexpr Sen5xCommand kStartMeasurement{
       .id = 0x0021, .execution_ms = 50, .members = kSen5xAllMembers};
@@ -484,9 +492,14 @@ public:
   // 0x03C4 in reply order, datasheet 6.1.5 for sign and scale. PM words are
   // uint16 / 10 and read 0xFFFF when unknown and in RHT/Gas-Only Measurement
   // Mode (6.1.5). RH is int16 / 100, T int16 / 200, VOC and NOx int16 / 10.
-  // For those four the datasheet names 0xFFFF unknown and the Sensirion
-  // driver 0x7FFF, also for NOx in the first 10 to 11 s after power-on, so
-  // both count as unknown.
+  // For those four, datasheet 6.1.5 names 0xFFFF unknown, and the Sensirion
+  // driver header (sen5x_i2c.h, sen5x_read_measured_values) names 0x7FFF,
+  // also for NOx in the first 10 to 11 s after power-on. Both count as
+  // unknown. 0x7FFF is far outside every range, so no reading is lost to it.
+  // 0xFFFF reads as RH -0.01 %, VOC or NOx -0.1, none a possible reading,
+  // and T -0.005 C. So a real temperature of exactly -0.005 C decodes as
+  // empty. That gap is the price of never storing an unknown word as a
+  // plausible temperature.
   static constexpr Sen5xWordFormat kPmMass{
       .is_signed = false, .scale = 10.0f, .unknown = {kUnknownU16, kUnknownU16}};
   static constexpr std::array<Sen5xWordFormat, 8> kMeasuredFormat{{
