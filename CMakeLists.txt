@@ -135,7 +135,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
                 test_sen6x_family test_sps30 test_sen5x test_sensirion_0x69
                 test_ltr553 test_max17048 test_sgp4x test_sfa30 test_ens160
                 test_scd4x test_scd30 test_senseair_s8 test_mhz19 test_module
-                test_headers)
+                test_sht4x test_sht3x test_sht2x test_hdc1080 test_aht2x
+                test_climate_identify test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -206,6 +207,13 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "sen6x_layout_field_wrong_kind[(']")
         embedded_sensor_codecs_refused(sen6x_layout_capability_mismatch
             "sen6x_layout_capability_mismatch[(']")
+        embedded_sensor_codecs_refused(climate_crc_dynamic_extent
+            "climate_crc8 needs a fixed extent span")
+        embedded_sensor_codecs_refused(dropped_climate_identity "nodiscard")
+        embedded_sensor_codecs_refused(sht4x_short_reply "decode_measurement")
+        embedded_sensor_codecs_refused(sht3x_short_words "decode_words")
+        embedded_sensor_codecs_refused(aht2x_reply_without_crc
+            "decode_measurement_crc")
         embedded_sensor_codecs_refused(rename_unknown_column
             "module_rename_column_unknown")
         embedded_sensor_codecs_refused(rename_unselected_column

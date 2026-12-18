@@ -45,6 +45,12 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/scd30.h`, `tests/test_scd30.cpp` | none, written here for 1.2.0 | | Sensirion SCD30 Interface Description version 1.0 D1 (May 2020), section 1, and SCD30 datasheet version 1.0 D1 (May 2020). No Sensirion driver code |
 | `include/embedded_sensor_codecs/senseair_s8.h`, `tests/test_senseair_s8.cpp` | none, written here for 1.2.0 | | Senseair TDE2067 Modbus on Senseair S8 revision 3, checked against revision 6 (2023), Senseair S8 LP product specification PSP0126 revision 17, Modbus over Serial Line V1.02 section 6.2.2 for the CRC. No Senseair or Modbus library code |
 | `include/embedded_sensor_codecs/mhz19.h`, `tests/test_mhz19.cpp` | none, written here for 1.2.0 | | Winsen MH-Z19B User's Manual version 1.2 section 7, MH-Z19C User's Manual version 1.2. No Winsen or library code |
+| `include/embedded_sensor_codecs/sht4x.h` | none, written here | | Sensirion SHT4x datasheet version 7.3 (June 2026). No Sensirion driver code |
+| `include/embedded_sensor_codecs/sht3x.h` | none, written here | | Sensirion SHT3x-DIS datasheet version 7 (December 2022) and the SHT3x Electronic Identification Code note version 3 (January 2023). No Sensirion driver code |
+| `include/embedded_sensor_codecs/sht2x.h` | none, written here | | Sensirion SHT20, SHT21, SHT25 datasheets version 5, the SHT2x CRC and Electronic Identification Code notes, TE HTU21D(F) datasheets HPC199_6 and HPC199_3, Silicon Labs Si7021-A20 datasheet revision 1.2 and Si7013-A20 datasheet revisions 1.1 and 1.3. No vendor driver code |
+| `include/embedded_sensor_codecs/hdc1080.h` | none, written here | | TI HDC1080 datasheet SNAS672A and HDC1050 datasheet SNAS658C. No TI driver code |
+| `include/embedded_sensor_codecs/aht2x.h` | none, written here | | Aosong AHT10 datasheet version 1.2, AHT20 data sheet version 1.0 (May 2021) and manual version 1.1, and AHT21 datasheet version 1.0. No Aosong sample code |
+| `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h` | none, written here | | The datasheets above and TI INA219 datasheet SBOS448G for the parts that share the addresses |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
@@ -63,6 +69,11 @@ the same way and take no code from any Sensirion driver.
 `scd4x.h` and `scd30.h` were written the same way from the SCD4x datasheet
 and the SCD30 interface description.
 `sgp4x.h` and `sfa30.h` were written from their datasheets in the same way.
+
+The temperature and humidity headers `sht4x.h`, `sht3x.h`, `sht2x.h`,
+`hdc1080.h`, `aht2x.h`, `climate_common.h` and `climate_identify.h` were
+written from the datasheets listed below and take no code from any vendor
+driver or sample program.
 
 ## Sensirion's Gas Index Algorithm
 
@@ -97,3 +108,12 @@ scale factors and timings. Facts are not copied code.
 | Winsen MH-Z19B | MH-Z19B User's Manual, version 1.2, valid from 2017-03-22, and version 1.0 for the older 0x99 layout |
 | Winsen MH-Z19C | MH-Z19C User's Manual, version 1.2, issue 2021-05-14 |
 | Microchip MCP4725 | Datasheet DS22039D, 2009, read only to say what the SCD4x and SCD30 identify writes do to it at a shared address |
+| Sensirion SHT4x | SHT4x datasheet, version 7.3, June 2026 |
+| Sensirion SHT3x-DIS | SHT3x-DIS datasheet, version 7, December 2022, and SHT3x Electronic Identification Code application note, version 3, January 2023 |
+| Sensirion SHT20, SHT21, SHT25 | SHT20, SHT21 and SHT25 datasheets, version 5, October 2022, SHT2x CRC Calculation note, and SHT2x Electronic Identification Code note, version 1.1, October 2009 |
+| TE Connectivity (MEAS) HTU21D(F) | HTU21D(F) datasheets HPC199_6, October 2014, and HPC199_3, October 2013 |
+| Silicon Labs Si7021-A20 | Si7021-A20 datasheet, revision 1.2, August 2016 |
+| Silicon Labs Si7013-A20 | Si7013-A20 datasheet, revision 1.1, June 2015 (45 pages, section 5.6, table 20 and user register 3 for the heater), checked against revision 1.3, August 2016, pages 1 to 25 |
+| Texas Instruments HDC1080, HDC1050 | HDC1080 datasheet SNAS672A, November 2015, revised January 2016, and HDC1050 datasheet SNAS658C, May 2015, revised December 2015 |
+| Texas Instruments INA219 | INA219 datasheet SBOS448G, December 2015, for its addresses and pointer writes |
+| Aosong (ASAIR) AHT10, AHT20, AHT21 | AHT10 datasheet (Chinese), version 1.2, AHT20 data sheet, version 1.0, May 2021 (file V1.0.03), AHT20 product manual, version 1.1, April 2020, AHT21 datasheet, version 1.0, May 2021 |

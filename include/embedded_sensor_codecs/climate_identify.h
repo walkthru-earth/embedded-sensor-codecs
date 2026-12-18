@@ -1,0 +1,209 @@
+#pragma once
+
+// Tells apart the temperature and humidity sensors that share an I2C
+// address, using only documented reads and the fewest transactions. Each
+// helper returns the family with its identity, or an error when nothing
+// answers or the answer fits no family. It never names a member the part
+// cannot name itself.
+//
+//   0x44, 0x45  SHT3x (both) or SHT4x (A and B parts)
+//   0x46        SHT4x (C parts) only
+//   0x40        SHT2x, HTU21D, Si7013, Si7020, Si7021 or HDC1080
+//   0x38        AHT10, AHT20, AHT21. No helper, aht2x.h says why.
+//
+// The same addresses host other parts. A TI INA219 power monitor can be at
+// any of 0x40 to 0x4F (SBOS448G table 1), the CoreS3 ES7210 audio codec is
+// at 0x40. What each transaction does to them is written at each helper.
+
+#include "embedded_sensor_codecs/climate_common.h"
+#include "embedded_sensor_codecs/hdc1080.h"
+#include "embedded_sensor_codecs/sht2x.h"
+#include "embedded_sensor_codecs/sht3x.h"
+#include "embedded_sensor_codecs/sht4x.h"
+#include "embedded_sensor_codecs/version.h"
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <string_view>
+
+namespace embedded_sensor_codecs {
+
+// Released values never change. 0 is never used.
+enum class ClimateFamily : std::uint8_t {
+  Sht3x = 1,
+  Sht4x = 2,
+  Sht2x = 3, // SHT2x, HTU21D or Si70xx, Sht2xIdentity::variant says which
+  Hdc1080 = 4,
+};
+
+[[nodiscard]] constexpr std::string_view
+climate_family_name(ClimateFamily family) noexcept {
+  switch (family) {
+  case ClimateFamily::Sht3x:
+    return "SHT3x";
+  case ClimateFamily::Sht4x:
+    return "SHT4x";
+  case ClimateFamily::Sht2x:
+    return "SHT2x";
+  case ClimateFamily::Hdc1080:
+    return "HDC1080";
+  }
+  return "unknown";
+}
+
+enum class [[nodiscard]] ClimateIdentifyError : std::uint8_t {
+  IoUnset = 1,      // a callback is missing, no bus traffic at all
+  NoDevice = 2,     // every first write was NACKed
+  Unrecognized = 3, // something answered, but fits no family here
+};
+
+[[nodiscard]] constexpr const char *
+climate_identify_error_name(ClimateIdentifyError error) noexcept {
+  switch (error) {
+  case ClimateIdentifyError::IoUnset:
+    return "io-unset";
+  case ClimateIdentifyError::NoDevice:
+    return "no-device";
+  case ClimateIdentifyError::Unrecognized:
+    return "unrecognized";
+  }
+  return "unknown";
+}
+
+// Exactly one optional is set, the one `family` names.
+struct ClimateIdentity {
+  ClimateFamily family = ClimateFamily::Sht3x;
+  std::uint8_t address = 0;
+  std::optional<Sht3xIdentity> sht3x;
+  std::optional<Sht4xIdentity> sht4x;
+  std::optional<Sht2xIdentity> sht2x;
+  std::optional<Hdc1080Identity> hdc1080;
+};
+
+namespace climate_identify_detail {
+
+// Every member named, so no compiler warns about a missing initializer.
+[[nodiscard]] constexpr ClimateIdentity found(ClimateFamily family,
+                                              std::uint8_t address) noexcept {
+  return {.family = family,
+          .address = address,
+          .sht3x = std::nullopt,
+          .sht4x = std::nullopt,
+          .sht2x = std::nullopt,
+          .hdc1080 = std::nullopt};
+}
+
+[[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
+sht_pair(const ClimateIo &io, std::uint8_t address) noexcept {
+  if (!climate_io_ready(io))
+    return std::unexpected(ClimateIdentifyError::IoUnset);
+  const auto sht3x = Sht3x::identify(io, address);
+  if (sht3x) {
+    auto identity =
+        climate_identify_detail::found(ClimateFamily::Sht3x, address);
+    identity.sht3x = *sht3x;
+    return identity;
+  }
+  const auto sht4x = Sht4x::identify(io, address);
+  if (sht4x) {
+    auto identity =
+        climate_identify_detail::found(ClimateFamily::Sht4x, address);
+    identity.sht4x = *sht4x;
+    return identity;
+  }
+  if (sht3x.error() == Sht3xError::WriteNack &&
+      sht4x.error() == Sht4xError::WriteNack)
+    return std::unexpected(ClimateIdentifyError::NoDevice);
+  return std::unexpected(ClimateIdentifyError::Unrecognized);
+}
+
+} // namespace climate_identify_detail
+
+// SHT3x or SHT4x at 0x44 or 0x45.
+//   1. Sht3x::identify. Write 0x36 0x82 (SHT3x serial number without clock
+//      stretching, SHT3x eID application note table 1), read 6, twice.
+//   2. Only if step 1 failed, Sht4x::identify. Write 0x89 (SHT4x serial
+//      number, SHT4x datasheet 7.3 table 8), read 6, twice.
+// The SHT3x goes first because its command has two bytes that the SHT4x
+// does not list, while 0x89 is half of a 16-bit SHT3x command. Neither
+// datasheet says how the part reacts to the other's bytes. Both commands
+// only read, so the worst outcome is a failed read, which the CRC and the
+// second read catch. An SHT3x in periodic mode refuses step 1 and the
+// helper reports Unrecognized. Send Sht3x::kBreak first if the board may
+// have left it measuring. An INA219 at these addresses takes 0x36 or 0x89
+// as a pointer to no register and receives no full register write (SBOS448G
+// 8.5.6). A part present on the bus costs 4 to 8 transactions, an empty
+// address 2.
+[[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
+identify_0x44(const ClimateIo &io) noexcept {
+  return climate_identify_detail::sht_pair(io, 0x44);
+}
+
+[[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
+identify_0x45(const ClimateIo &io) noexcept {
+  return climate_identify_detail::sht_pair(io, 0x45);
+}
+
+// Only the SHT4x C parts use 0x46 (SHT4x datasheet 7.3 table 12).
+[[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
+identify_0x46(const ClimateIo &io) noexcept {
+  if (!climate_io_ready(io))
+    return std::unexpected(ClimateIdentifyError::IoUnset);
+  const auto sht4x = Sht4x::identify(io, 0x46);
+  if (sht4x) {
+    auto identity = climate_identify_detail::found(ClimateFamily::Sht4x, 0x46);
+    identity.sht4x = *sht4x;
+    return identity;
+  }
+  if (sht4x.error() == Sht4xError::WriteNack)
+    return std::unexpected(ClimateIdentifyError::NoDevice);
+  return std::unexpected(ClimateIdentifyError::Unrecognized);
+}
+
+// SHT2x family or HDC1080 at 0x40.
+//   1. Sht2x::identify. Write 0xFC 0xC9 (second electronic id access, SHT2x
+//      eID note and Si7021-A20 5.3), read 6, then 0xFA 0x0F and read 8, and
+//      on a Si70xx id byte also 0x84 0xB8 and read 1.
+//   2. Only if a write in step 1 was NACKed, Hdc1080::identify. Pointer
+//      0xFF, read 2, and only on 0x1050 the manufacturer and serial
+//      registers.
+// On an HDC1080 step 1 is a write of one data byte to the read-only serial
+// register 0xFC. The HDC1080 datasheet 8.5.1.2 says it NACKs that byte, so
+// nothing is written and step 2 follows. The SHT2x family never sees step
+// 2 unless a step 1 write failed, so it never gets 0xFE, its soft reset.
+// An INA219 takes 0xFC as a pointer to no register and receives one data
+// byte, not the two a register write needs (SBOS448G 8.5.6). Its datasheet
+// does not say whether it ACKs, so it ends as Unrecognized either way.
+//
+// Do not call this on a bus where a part with writable registers answers
+// 0x40, such as the ES7210 codec on the M5Stack CoreS3 internal bus. Step 1
+// would be a register write of 0xC9 to its register 0xFC.
+//
+// An SHT2x or Si70xx costs 4 to 6 transactions, an HDC1080 11, an empty
+// address 2.
+[[nodiscard]] inline std::expected<ClimateIdentity, ClimateIdentifyError>
+identify_0x40(const ClimateIo &io) noexcept {
+  if (!climate_io_ready(io))
+    return std::unexpected(ClimateIdentifyError::IoUnset);
+  const auto sht2x = Sht2x::identify(io);
+  if (sht2x) {
+    auto identity = climate_identify_detail::found(ClimateFamily::Sht2x, 0x40);
+    identity.sht2x = *sht2x;
+    return identity;
+  }
+  if (sht2x.error() != Sht2xError::WriteNack)
+    return std::unexpected(ClimateIdentifyError::Unrecognized);
+  const auto hdc = Hdc1080::identify(io);
+  if (hdc) {
+    auto identity =
+        climate_identify_detail::found(ClimateFamily::Hdc1080, 0x40);
+    identity.hdc1080 = *hdc;
+    return identity;
+  }
+  if (hdc.error() == Hdc1080Error::WriteNack)
+    return std::unexpected(ClimateIdentifyError::NoDevice);
+  return std::unexpected(ClimateIdentifyError::Unrecognized);
+}
+
+} // namespace embedded_sensor_codecs
