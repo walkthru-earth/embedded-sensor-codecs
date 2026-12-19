@@ -5,6 +5,193 @@ All notable changes to this project are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The public API is the headers in
 `include/embedded_sensor_codecs/`.
 
+## [1.2.0] - 2026-12-19
+
+### Added
+
+- `pms_frame.h` parses every Plantower frame that starts 0x42 0x4D, the 24,
+  32 and 40 byte sizes, from a layout table checked at build time.
+  `PmsVariant` (`Pmsx003` 1, `Pms5003t` 2, `Pms5003s` 3, `Pms5003st` 4,
+  `Pms3003` 5), `pms_variant_name()`, `pms_layout()` and
+  `pms_capabilities()`. `Parser(PmsVariant)` pins a layout, and
+  `Parser(Model)` works as before.
+- Plantower auto mode, `Parser{}` with `push(byte, PmsContext)`. The length
+  word names the 24 and 40 byte layouts. `PmsDetector`, a constexpr
+  project heuristic, tells the three 32 byte layouts apart from distinct
+  updates after the 30 s settle time and an optional `PmsReference`
+  temperature and humidity. Its states are `Pinned`, `Unknown`, `Locked`
+  and `Fault` (`PmsDetection`), and data words 11 to 13 stay empty until it
+  locks. `Parser::identify()` returns a `PmsIdentity` or a `PmsError`
+  (`NoFrame`, `Undetermined`, `Fault`). Also `evidence()`,
+  `reset_detection()` and `note_wake()`. It needs bench validation before
+  anyone relies on it.
+- `PmsEvidence` counters. `distinct_updates` counts frames that passed the
+  distinct update gates since the last wake or reset. `against_pmsx003`,
+  `against_pms5003t` and `against_pms5003s` count contradictions of each
+  32 byte layout and stop at 255. `against_lock` counts contradictions of
+  the locked layout since the lock. `reference_updates` counts distinct
+  updates compared with a reference, and `reference_agreements` those that
+  agreed with words 11 and 12 read as temperature and humidity.
+- `Frame::values` (`PmsValues`, one optional per quantity),
+  `Frame::variant` and the raw `length`, `data_words` and `words`.
+- Plantower passive mode encoders `encode_read_passive()`,
+  `encode_set_mode()`, `encode_sleep()` and `encode_wake()` for 0xE2, 0xE1
+  and 0xE4.
+- The 8 byte Plantower command answer (PTQ3004 V1.0 section 16 item 3).
+  `Parser::note_command_sent()` opens an answer window after a 0xE1 or
+  0xE4 command, `pms_command_expects_answer()` tells which commands open
+  one, and `Parser::answer_expected()` is true while it is open. The window
+  takes one answer with the command's own command byte and closes after it
+  or after `kAnswerWindowBytes` (88) pushed bytes. `command_answers()`
+  counts good sum answers accepted inside a window, at most one per
+  `note_command_sent()`, and `last_answer()` keeps the latest as a
+  `PmsCommandAnswer`.
+- `check_variant()` and `VariantCheck` in `pms_status.h`. A variant the
+  parser has not locked is `Pending`, never `Unsupported`.
+- `sen5x.h`, a driver for the Sensirion SEN50, SEN54 and SEN55 with
+  `identify()`, `sen5x_variant_name()`, `sen5x_capabilities()`, measured,
+  PM and number concentration and raw values, status, fan cleaning and
+  device reset. A command the member does not list returns
+  `Sen5xError::NotSupported` with no bus traffic.
+- `sensirion_0x69.h` with `identify_sensirion_0x69()`, which tells an SPS30
+  from a SEN5x member at their shared address 0x69. A `first` hint lets a
+  board that knows its sensor send only that sensor's commands.
+- `Sps30Variant`, `sps30_variant_name()`, `sps30_capabilities()`,
+  `Sps30Identity`, `Sps30::kAddresses` and `Sps30::identify()`.
+- `sen6x.h` covers the whole SEN6x family (SEN62, SEN63C, SEN65, SEN66,
+  SEN68, SEN69C). `Sen6xVariant`, `sen6x_variant_name()`, `Sen6xQuantity`,
+  `Sen6xField`, `Sen6xLayout` and `Sen6x::kLayouts` with one build time
+  checked descriptor per variant, `Sen6xCapabilities`,
+  `Sen6xCommandGroups`, `Sen6xFirmwareGates` and `Sen6x::kAddresses`.
+  `identify()` reads the product type, once more on failure, with a
+  product name fallback, and fills `Sen6xIdentity` with the serial number
+  and firmware version when they read. `assume_variant()`, `variant()`,
+  `firmware()`, `read_values()`, `read_raw_values()`, `decode_values()`,
+  `decode_raw_values()` and `decode_measured<V>()` with per variant types
+  and sentinels. `activate_sht_heater()`, `sht_heater_measurements()`,
+  `perform_co2_factory_reset()` and `stop_after_warm_reboot()`. Per variant
+  status masks with `gas_error()`, `hcho_error()`, `co2_2_error()`,
+  `any_error()` and `Sen6x::variant_error()`. The NOx, HCHO, VOC and SEN66
+  CO2 first value and start-up times. `Sen6xVersion` comparison operators.
+- SEN6x command gating. After `identify()` or `assume_variant()` a command
+  the variant does not list, or one below its firmware threshold, returns
+  `Sen6xError::NotSupported` with no bus traffic.
+- `scd4x.h`, a Sensirion SCD40, SCD41 and SCD43 I2C driver. `identify()`
+  reads the serial number and the member from get_sensor_variant.
+  `prepare_after_warm_boot()` brings a sensor left measuring or asleep back
+  to idle first.
+- `scd30.h`, a Sensirion SCD30 I2C driver with float decode. The SCD30
+  needs I2C clock stretching up to 150 ms and no repeated start.
+- `senseair_s8.h`, Senseair S8 Modbus RTU request encoders, a streaming
+  reply parser with the Modbus CRC-16 and `identify()` from input registers
+  26 to 31. `SenseairS8Parser::crc_failures()` counts replies dropped for a
+  bad CRC, and `format_failures()` bytes that could not start a reply.
+- `mhz19.h`, Winsen MH-Z19B and MH-Z19C request encoders per documented
+  command and a streaming CO2 reply parser. `identify()` returns
+  `NotIdentifiable`. `Mhz19Parser::checksum_failures()` counts replies with
+  a bad checksum, and `format_failures()` bytes that could not start a 0x86
+  reply.
+- `sgp4x.h`, an I2C driver for the Sensirion SGP40 and SGP41 with raw VOC
+  and NOx ticks, compensation inputs, SGP41 conditioning, self test, heater
+  off and the serial number. The caller names the part, because no
+  documented read tells them apart, and `identify()` returns the serial
+  either way. The VOC and NOx Index need Sensirion's separately licensed
+  Gas Index Algorithm and are out of scope.
+- `sfa30.h`, a driver for the Sensirion SFA30 formaldehyde sensor over I2C,
+  and over UART with SHDLC frame encoders and a streaming parser.
+  `Sfa30UartParser::checksum_failures()` counts frames with a bad checksum,
+  and `framing_failures()` frames with bad stuffing, a wrong length byte,
+  too few bytes or too many.
+- `ens160.h`, an I2C register driver for the ScioSense ENS160 at 0x52 or
+  0x53 with AQI, TVOC, eCO2, status and validity flags, compensation inputs
+  and raw resistances.
+- `sht4x.h`, `sht3x.h`, `sht2x.h`, `hdc1080.h` and `aht2x.h`, I2C
+  temperature and humidity codecs for Sensirion SHT4x, SHT3x and SHT2x, TE
+  HTU21D, Silicon Labs Si7013, Si7020 and Si7021, TI HDC1080 and HDC1050,
+  and Aosong AHT10, AHT20 and AHT21, written from their datasheets.
+- `climate_identify.h` with `identify_0x40()`, `identify_0x44()`,
+  `identify_0x45()` and `identify_0x46()`, which name the family at a
+  shared address with read-only commands, and `climate_common.h` with
+  `ClimateIo` and `climate_crc8()`.
+- `bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h` and
+  `bosch_identify.h`, codecs for the Bosch BMP280, BME280, BME680, BME688,
+  BMP388, BMP390, BMP581 and BMP585, written from the datasheets. Gas
+  resistance in ohms for the BME68x, with no BSEC and no IAQ index.
+  `Bmp5xx::configure()` sets the DSP_CONFIG shadow select bits when a
+  filter is on, so `read()` returns filtered data.
+- `identify_bosch()` names the Bosch family and variant at 0x46, 0x47, 0x76
+  and 0x77 from register reads, returns `Ambiguous` when two id registers
+  both name a part, and confirms a BMP5xx with REV_ID. Each read writes its
+  register number first, so never probe where a TCA9548A or compatible
+  switch may sit at 0x76 or 0x77, or where an SHT4x may sit at 0x46.
+- `i2c_scan.h`. `plan_scan()` builds an ordered scan of one I2C bus from a
+  `ScanBoard`, skips each risky or unknown pair with a typed
+  `ScanSkipReason`, and runs at build time. Its identify steps change no
+  setting. They send only the register pointers and read commands their
+  reads need. The optional SCD4x and SEN6x warm-boot prepares are the steps
+  that change a sensor's mode, and they stop its measurement.
+  `run_scan(plan, io)` reports each part with its member, serial and
+  firmware, and `Ambiguous` or `Conflict` instead of a guess. `ScanHazard`
+  has the values 1 to 9, from `I2cSwitch` to `UncheckedNeighbour`, and
+  `kScanTable` lists every address and family pair with its hazards.
+- `I2cScanIo::millis`, a monotonic millisecond clock. `run_scan()` needs it
+  only for a plan with the SEN6x warm boot step, and keeps the time of that
+  stop in `ScanReport::sen6x_stopped_ms`.
+- `ScanPlanError` and `ScanRunError` (`IoUnset` 1, `ClockUnset` 2) with
+  `scan_plan_error_name()` and `scan_run_error_name()`.
+- `Ltr553::identify()`, a read-only check of the PART_ID part number 0x9
+  and MANUFAC_ID 0x05 that returns
+  `std::expected<Ltr553Identity, Ltr553Error>`. A match names the LTR-553
+  or LTR-559, which share their id bytes. `Ltr553Error::UnknownRevision`
+  for a revision other than 0x2, `Ltr553::kAddresses` and the public id
+  constants `kRegPartId`, `kRegManufacturerId`, `kPartId` and
+  `kManufacturerId`.
+- `Max17048::kAddresses`. The MAX17048 has no id register, so the scan
+  planner only confirms a declared part.
+- Host tests on fake buses for every new header, and negative compiles for
+  each new build time guard and dropped result.
+
+### Changed
+
+- New error values. `Sps30Error` gains `UnknownProduct` (6), `Sen6xError`
+  gains `UnknownVariant` (9) and `NotSupported` (10), and `Ltr553Error`
+  gains `UnknownRevision` (5). A switch over one of them needs the new
+  case.
+- The SEN6x 24 s CO2 conditioning window applies only to SEN63C, SEN69C
+  and a sensor whose variant is not known, as datasheet 4.8.1 says. Callers
+  that never identify see no change.
+- `Sen6x::read_sen63c_values()` returns `NotSupported` once another variant
+  is identified or assumed, or once `identify()` finds a family member of
+  unknown variant.
+- The Plantower failure counters. An auto mode parser accepts the length
+  words 20, 28 and 36, and a pinned one only its variant's length. A length
+  word of 4 is a length failure outside an answer window, as in 1.1.0.
+  Inside one, a length 4 candidate with another command byte is a length
+  failure, and one with a bad sum is a checksum failure that leaves the
+  window open. A parser built with `Model` and never given a command
+  returns the same frames and counters as in 1.1.0.
+- The release 1.0 `Frame` fields `firmware_version` and `sensor_error` read
+  0 when the layout has no such byte (`Pms5003s`, `Pms3003`) or an auto
+  mode parser has not locked the 32 byte layout. Read
+  `Frame::values.error_code`, which is empty when unknown.
+- `Parser` holds a 40 byte buffer and the detector, so it is larger than
+  in 1.1.0.
+- The negative compile tests run the compiler in the C locale, so GCC
+  quotes with ASCII and the expected diagnostics no longer depend on the
+  locale.
+- The notes on a register device at 0x69 in `sensirion_0x69.h`,
+  `sen5x.h`, `sps30.h` and `i2c_scan.h` now say what the BMI270 datasheet
+  revision 1.6 states about a write at 0xD0 and what it leaves open.
+- The `idf_component.yml` description names every family now covered.
+- `examples/basic` compiles every public header, so the ESP-IDF build in CI
+  checks each of them with the Xtensa toolchain.
+
+### Fixed
+
+- `sen6x.h` built with GCC 16 at -O3 with ASan and UBSan raised
+  -Wmaybe-uninitialized on two empty `std::optional` members. They are now
+  plain value-initialized fields, with no change in behaviour or API.
+
 ## [1.1.0] - 2026-12-18
 
 ### Added
@@ -71,5 +258,6 @@ All notable changes to this project are listed here. The format follows
   firmware host tests, plus negative compiles, and an ESP-IDF 6.1.1 build of
   `examples/basic` for ESP32-S3 in CI.
 
+[1.2.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/releases/tag/v1.2.0
 [1.1.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/releases/tag/v1.1.0
 [1.0.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/releases/tag/v1.0.0

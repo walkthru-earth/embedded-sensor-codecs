@@ -44,12 +44,29 @@
 //
 // What the sequence does to other devices. A sleeping SPS30 has its I2C
 // interface off (SPS30 datasheet 6.3.5), so it reads as NoAnswer. A register
-// device at 0x69 takes the first command byte, 0xD0, as a register address
-// and the second byte as data to write there. One such device is the BMI270
-// with SDO high (BMI270 datasheet 1.6, section 6.5), the IMU on the M5Stack
-// CoreS3 internal bus. Its register map ends at 0x7E, and its datasheet does
-// not say what a write to 0xD0 does. So call this only on a bus where
-// nothing but an SPS30 or a SEN5x can sit at 0x69.
+// device at 0x69 takes the first command byte as a register address and the
+// second byte as data to write there. One such device is the BMI270 with SDO
+// high (BMI270 datasheet revision 1.6, March 2026, section 6.5), the IMU on
+// the M5Stack CoreS3 internal bus. Both commands here start with 0xD0. The
+// identify() calls of sen5x.h and sps30.h also send 0xD033 and 0xD100.
+//
+// What the BMI270 datasheet says. In an I2C write the byte after the slave
+// address is the register address and the next byte is written there
+// (6.5.1). A read that follows starts at the address of the latest write and
+// increments (6.5.2), except that FIFO_DATA and INIT_DATA (0x5E) hold the
+// address (5.1). The register map ends at CMD 0x7E (5.2). It marks 0x50 and
+// 0x51 reserved, with no name and no reset value.
+//
+// What it does not say. Section 6.5 does not say whether the BMI270 ignores
+// bit 7 of an I2C register address, as the BMP58x datasheets say of theirs
+// (BMP581 5.6.1). Its SPI address has 7 bits, with bit 7 as the read or
+// write flag (6.4), but that is another protocol. So 0xD0 may reach no
+// register, or the reserved 0x50. In that second case the 12 byte SPS30
+// reply would read 0x50 to 0x5B, and the 48 byte SEN5x reply would run on
+// to INIT_DATA and stay there. The datasheet does not say what a write to
+// 0xD0 or 0x50 does, nor what reading a reserved register or INIT_DATA does.
+// So call this only on a bus where nothing but an SPS30 or a SEN5x can sit
+// at 0x69.
 //
 // After a family is known, pass the member to the Sen5x constructor, or call
 // Sen5x::identify() or Sps30::identify() for the serial number and firmware

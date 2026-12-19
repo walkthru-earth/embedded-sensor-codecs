@@ -128,15 +128,15 @@ struct Sps30Command {
 // diagnostics, in datasheet order.
 struct Sps30Values {
   std::array<std::uint32_t, 10> raw{};
-  std::optional<float> pm1_ug_m3;      // mass concentration PM1.0
-  std::optional<float> pm25_ug_m3;     // mass concentration PM2.5
-  std::optional<float> pm4_ug_m3;      // mass concentration PM4.0
-  std::optional<float> pm10_ug_m3;     // mass concentration PM10
-  std::optional<float> pm0p5_per_cm3;  // number concentration PM0.5
-  std::optional<float> pm1_per_cm3;    // number concentration PM1.0
-  std::optional<float> pm2p5_per_cm3;  // number concentration PM2.5
-  std::optional<float> pm4_per_cm3;    // number concentration PM4.0
-  std::optional<float> pm10_per_cm3;   // number concentration PM10
+  std::optional<float> pm1_ug_m3;     // mass concentration PM1.0
+  std::optional<float> pm25_ug_m3;    // mass concentration PM2.5
+  std::optional<float> pm4_ug_m3;     // mass concentration PM4.0
+  std::optional<float> pm10_ug_m3;    // mass concentration PM10
+  std::optional<float> pm0p5_per_cm3; // number concentration PM0.5
+  std::optional<float> pm1_per_cm3;   // number concentration PM1.0
+  std::optional<float> pm2p5_per_cm3; // number concentration PM2.5
+  std::optional<float> pm4_per_cm3;   // number concentration PM4.0
+  std::optional<float> pm10_per_cm3;  // number concentration PM10
   std::optional<float> typical_particle_size_um;
 };
 
@@ -271,10 +271,14 @@ public:
   // id it does not know. A SEN5x may NACK it or answer with other data,
   // never "00080000" as far as its datasheet tells. 0xD033 and 0xD100 exist
   // on both. A register device at 0x69, such as a BMI270 with SDO high
-  // (BMI270 datasheet 1.6, 6.5), would take the 0xD0 byte as a register
-  // address and the next byte as data to write there. Its register map ends
-  // at 0x7E and it does not say what that write does. Run identify() only on
-  // a bus where nothing but an SPS30 or a SEN5x sits at 0x69.
+  // (BMI270 datasheet revision 1.6, 6.5), takes the first command byte as a
+  // register address and the next byte as data to write there (6.5.1). Its
+  // register map ends at 0x7E and marks 0x50 and 0x51 reserved (5.2). It
+  // does not say whether bit 7 of an I2C register address is ignored, nor
+  // what a write to 0xD0, 0xD1 or those reserved registers does.
+  // sensirion_0x69.h lists what the datasheet says and does not say. Run
+  // identify() only on a bus where nothing but an SPS30 or a SEN5x sits at
+  // 0x69.
   [[nodiscard]] std::expected<Sps30Identity, Sps30Error> identify() noexcept {
     const auto type = product_type();
     if (!type)
@@ -296,8 +300,8 @@ public:
   // format. The first reading follows about kMeasurementIntervalMs later.
   [[nodiscard]] std::expected<void, Sps30Error> start_measurement() noexcept {
     return send_words(kStartMeasurement,
-                      std::array<std::uint16_t, 1>{static_cast<std::uint16_t>(
-                          kOutputFormatFloat << 8)});
+                      std::array<std::uint16_t, 1>{
+                          static_cast<std::uint16_t>(kOutputFormatFloat << 8)});
   }
 
   // Measurement mode only, firmware 1.0. Back to idle mode.
@@ -480,8 +484,8 @@ public:
   decode_measured_values(const std::array<std::uint16_t, 20> &words) noexcept {
     Sps30Values values{};
     for (std::size_t i = 0; i < values.raw.size(); ++i)
-      values.raw[i] = join(std::array<std::uint16_t, 2>{words[i * 2],
-                                                        words[i * 2 + 1]});
+      values.raw[i] =
+          join(std::array<std::uint16_t, 2>{words[i * 2], words[i * 2 + 1]});
     values.pm1_ug_m3 = finite(values.raw[0]);
     values.pm25_ug_m3 = finite(values.raw[1]);
     values.pm4_ug_m3 = finite(values.raw[2]);

@@ -172,9 +172,10 @@ enum class ScanHazard : std::uint8_t {
   // SHT4x probe at 0x46.
   Bmp5xxAt0x46 = 4,
   // An IMU with a register map. A QMI8658A at 0x6B (sen6x.h) or a BMI270 at
-  // 0x69 (sen5x.h, sps30.h). A Sensirion command write reaches it as
-  // register 0xD0 and one data byte, and its datasheet does not say what
-  // that write does.
+  // 0x69 (sensirion_0x69.h). A Sensirion command write reaches it as a
+  // register address of 0xD0 or 0xD1 and one data byte. Neither datasheet
+  // says what that write does. A BMI270 at 0x68 (SDO low) is no hazard here,
+  // because no family in this library uses 0x68.
   Imu = 5,
   // A register addressed part with a writable register 0xFC at 0x40 or
   // 0x41, such as the ES7210 audio codec. The SHT2x id command 0xFC 0xC9
@@ -503,11 +504,9 @@ scan_family_addresses(ScanFamily family) noexcept {
   case ScanFamily::Sht4x:
     return sht4x_variant_name(static_cast<Sht4xVariant>(variant)) != kUnknown;
   case ScanFamily::Bmp5xx:
-    return bmp5xx_variant_name(static_cast<Bmp5xxVariant>(variant)) !=
-           kUnknown;
+    return bmp5xx_variant_name(static_cast<Bmp5xxVariant>(variant)) != kUnknown;
   case ScanFamily::Ens160:
-    return ens160_variant_name(static_cast<Ens160Variant>(variant)) !=
-           kUnknown;
+    return ens160_variant_name(static_cast<Ens160Variant>(variant)) != kUnknown;
   case ScanFamily::Sgp4x:
     return sgp4x_variant_name(static_cast<Sgp4xVariant>(variant)) != kUnknown;
   case ScanFamily::Sfa30:
@@ -523,14 +522,11 @@ scan_family_addresses(ScanFamily family) noexcept {
   case ScanFamily::Sen6x:
     return sen6x_variant_name(static_cast<Sen6xVariant>(variant)) != kUnknown;
   case ScanFamily::Bme280:
-    return bme280_variant_name(static_cast<Bme280Variant>(variant)) !=
-           kUnknown;
+    return bme280_variant_name(static_cast<Bme280Variant>(variant)) != kUnknown;
   case ScanFamily::Bme68x:
-    return bme68x_variant_name(static_cast<Bme68xVariant>(variant)) !=
-           kUnknown;
+    return bme68x_variant_name(static_cast<Bme68xVariant>(variant)) != kUnknown;
   case ScanFamily::Bmp3xx:
-    return bmp3xx_variant_name(static_cast<Bmp3xxVariant>(variant)) !=
-           kUnknown;
+    return bmp3xx_variant_name(static_cast<Bmp3xxVariant>(variant)) != kUnknown;
   }
   return false;
 }
@@ -538,8 +534,8 @@ scan_family_addresses(ScanFamily family) noexcept {
 // The member value an identify() returns when the part names only its
 // family (sht4x.h, sht3x.h, sht2x.h, hdc1080.h). A board may name the member
 // in its place.
-[[nodiscard]] constexpr bool scan_variant_generic(ScanFamily family,
-                                                  std::uint8_t variant) noexcept {
+[[nodiscard]] constexpr bool
+scan_variant_generic(ScanFamily family, std::uint8_t variant) noexcept {
   switch (family) {
   case ScanFamily::Sht4x:
     return variant == std::to_underlying(Sht4xVariant::Sht4x);
@@ -548,8 +544,7 @@ scan_family_addresses(ScanFamily family) noexcept {
   case ScanFamily::Sht2x:
     return variant == std::to_underlying(Sht2xVariant::Sht2xCompatible);
   case ScanFamily::Hdc1080:
-    return variant ==
-           std::to_underlying(Hdc1080Variant::Hdc1080Compatible);
+    return variant == std::to_underlying(Hdc1080Variant::Hdc1080Compatible);
   default:
     return false;
   }
@@ -678,8 +673,7 @@ scan_checked_table(std::array<ScanRow, N> rows) {
       const auto &before = rows[i - 1];
       if (before.address > row.address ||
           (before.address == row.address &&
-           std::to_underlying(before.family) >=
-               std::to_underlying(row.family)))
+           std::to_underlying(before.family) >= std::to_underlying(row.family)))
         scan_detail::scan_table_rows_out_of_order();
     }
     if (!scan_detail::contains(scan_family_addresses(row.family), row.address))
@@ -941,10 +935,10 @@ struct ScanPreference {
 //    identify(), which looks like an empty address (scd4x.h).
 //  - sen6x runs Sen6x::stop_after_warm_reboot(), Stop Measurement and a
 //    1400 ms wait (sen6x.h). It needs I2cScanIo::millis. The clock is read
-//    right before the stop and kept in ScanReport::sen6x_stopped_ms. On a SEN63C, a SEN69C or an unknown
-//    variant the board's own driver must not start measuring before
-//    Sen6x::kCo2ConditioningMs after it (sen6x.h 4.8.1), because its own
-//    Sen6x instance did not see the stop.
+//    right before the stop and kept in ScanReport::sen6x_stopped_ms. On a
+//    SEN63C, a SEN69C or an unknown variant the board's own driver must not
+//    start measuring before Sen6x::kCo2ConditioningMs after it (sen6x.h 4.8.1),
+//    because its own Sen6x instance did not see the stop.
 // A sleeping SPS30 has its I2C interface off and reads as NoAnswer
 // (sps30.h). The planner never wakes it, call Sps30::wake_up() first. An
 // SHT3x left in periodic mode refuses the serial read (sht3x.h). The
@@ -958,7 +952,7 @@ struct ScanWarmBoot {
 // What the board knows about its bus. Every span must outlive the call.
 struct ScanBoard {
   std::span<const std::uint8_t> reserved{}; // never touched
-  ScanHazardSet absent{};                    // hazards the board rules out
+  ScanHazardSet absent{};                   // hazards the board rules out
   // Families never probed for. An excluded family may still be on the
   // bus, so every other family at its addresses is skipped too, because
   // their probes would reach it. A declaration at an address wins over that.
@@ -979,8 +973,8 @@ enum class [[nodiscard]] ScanPlanError : std::uint8_t {
   // Not a value of the family's variant enum, or a member that cannot sit
   // at the declared address, such as an SHT21 at 0x41 (sht2x.h).
   VariantInvalid = 6,
-  VariantRequired = 7,       // the AHT family without its variant
-  PreferenceInvalid = 8,     // no choice of order at that address for it
+  VariantRequired = 7,   // the AHT family without its variant
+  PreferenceInvalid = 8, // no choice of order at that address for it
 };
 
 [[nodiscard]] constexpr const char *
@@ -1009,10 +1003,10 @@ scan_plan_error_name(ScanPlanError error) noexcept {
 // Why a pair of kScanTable was not probed. The numbers never change once
 // released. 0 is never used.
 enum class ScanSkipReason : std::uint8_t {
-  Reserved = 1,          // the board owns the address
-  HazardPossible = 2,    // ScanSkip::hazard may sit there
-  NotIdentifiable = 3,   // no read names this family, declare it
-  Declared = 4,          // the board declared another family there
+  Reserved = 1,        // the board owns the address
+  HazardPossible = 2,  // ScanSkip::hazard may sit there
+  NotIdentifiable = 3, // no read names this family, declare it
+  Declared = 4,        // the board declared another family there
   // The board excluded this family, or another family at this address.
   NotAllowedByBoard = 5,
 };
@@ -1201,9 +1195,9 @@ check_board(const ScanBoard &board) noexcept {
 // first reason that applies, in this order. Reserved, Declared (another
 // family declared there), NotAllowedByBoard (the family is excluded, or,
 // when nothing is declared there, another family at its address is),
-// NotIdentifiable (not declared), HazardPossible (not declared). The pairs left become steps.
-// Several pairs at one address that share a group helper become one step
-// of that helper. A pair alone at its address uses its solo helper.
+// NotIdentifiable (not declared), HazardPossible (not declared). The pairs left
+// become steps. Several pairs at one address that share a group helper become
+// one step of that helper. A pair alone at its address uses its solo helper.
 [[nodiscard]] constexpr std::expected<ScanPlan, ScanPlanError>
 plan_scan(const ScanBoard &board) noexcept {
   if (const auto checked = scan_detail::check_board(board); !checked)
@@ -1212,8 +1206,7 @@ plan_scan(const ScanBoard &board) noexcept {
   std::array<bool, kScanRowCount> eligible{};
   for (std::size_t i = 0; i < kScanRowCount; ++i) {
     const auto &row = kScanTable[i];
-    const auto declared =
-        scan_detail::declared_at(board.declared, row.address);
+    const auto declared = scan_detail::declared_at(board.declared, row.address);
     ScanSkip skip{.address = row.address,
                   .family = row.family,
                   .reason = ScanSkipReason::Reserved,
@@ -1264,8 +1257,7 @@ plan_scan(const ScanBoard &board) noexcept {
     }
     if (joined)
       continue;
-    const auto declared =
-        scan_detail::declared_at(board.declared, row.address);
+    const auto declared = scan_detail::declared_at(board.declared, row.address);
     ScanStep step{.address = row.address,
                   .probe = probe,
                   .action = scan_probe_action(probe),
@@ -1494,8 +1486,7 @@ template <typename Io>
 
 // A register read is the register number written, then a repeated start
 // and the read.
-inline bool register_read(void *context, std::uint8_t address,
-                          std::uint8_t reg,
+inline bool register_read(void *context, std::uint8_t address, std::uint8_t reg,
                           std::span<std::uint8_t> data) noexcept {
   const auto &io = *static_cast<const I2cScanIo *>(context);
   const std::array<std::uint8_t, 1> pointer{reg};
@@ -1570,8 +1561,7 @@ template <typename Text>
   return out;
 }
 
-[[nodiscard]] constexpr ScanFound found(std::uint8_t address,
-                                        ScanFamily family,
+[[nodiscard]] constexpr ScanFound found(std::uint8_t address, ScanFamily family,
                                         std::uint8_t variant) noexcept {
   return {.address = address,
           .family = family,
@@ -1610,14 +1600,14 @@ template <typename Error>
 }
 
 [[nodiscard]] inline ScanFound from_sht3x(const Sht3xIdentity &id) noexcept {
-  auto part = found(id.address, ScanFamily::Sht3x,
-                    std::to_underlying(id.variant));
+  auto part =
+      found(id.address, ScanFamily::Sht3x, std::to_underlying(id.variant));
   part.serial = id.serial;
   return part;
 }
 [[nodiscard]] inline ScanFound from_sht4x(const Sht4xIdentity &id) noexcept {
-  auto part = found(id.address, ScanFamily::Sht4x,
-                    std::to_underlying(id.variant));
+  auto part =
+      found(id.address, ScanFamily::Sht4x, std::to_underlying(id.variant));
   part.serial = id.serial;
   return part;
 }
@@ -1649,8 +1639,8 @@ from_hdc1080(const Hdc1080Identity &id) noexcept {
 // identity keeps SNB_3 in bits 15 to 8 of the serial (Sht2x::serial_from_id).
 // A declared Si7013, Si7020 or Si7021 fills in that answer only when SNB_3
 // is its own id. Another byte is the part saying it is not that member.
-[[nodiscard]] constexpr bool
-sht2x_rules_out(const Sht2xIdentity &id, std::uint8_t declared) noexcept {
+[[nodiscard]] constexpr bool sht2x_rules_out(const Sht2xIdentity &id,
+                                             std::uint8_t declared) noexcept {
   if (id.variant != Sht2xVariant::Sht2xCompatible)
     return false;
   const auto snb3 = static_cast<std::uint8_t>((id.serial >> 8) & 0xFFu);
@@ -1666,8 +1656,8 @@ sht2x_rules_out(const Sht2xIdentity &id, std::uint8_t declared) noexcept {
   }
 }
 
-[[nodiscard]] inline StepAnswer
-from_climate(std::expected<ClimateIdentity, ClimateIdentifyError> got) noexcept {
+[[nodiscard]] inline StepAnswer from_climate(
+    std::expected<ClimateIdentity, ClimateIdentifyError> got) noexcept {
   if (!got)
     return failed(got.error() == ClimateIdentifyError::NoDevice
                       ? ScanOutcome::NoAnswer
@@ -1809,8 +1799,7 @@ bosch_family_part(const BoschIo &bosch, std::uint8_t address,
     }
     // ReadFailed before any byte came back is an empty address, or a part
     // that refused the first read.
-    const bool first_read =
-        !result.bytes.reg_d0 && !result.bytes.reg_01;
+    const bool first_read = !result.bytes.reg_d0 && !result.bytes.reg_01;
     return failed(error == BoschIdentifyError::ReadFailed && first_read
                       ? ScanOutcome::NoAnswer
                       : ScanOutcome::Unrecognized,
@@ -1847,8 +1836,9 @@ inline void run_prepare(const I2cScanIo &io, const ScanStep &step,
   Sen6x sen6x(command_io<Sen6xIo>(io));
   const auto id = sen6x.identify();
   if (!id)
-    return failed(id.error() == Sen6xError::WriteNack ? ScanOutcome::NoAnswer
-                                                      : ScanOutcome::Unrecognized,
+    return failed(id.error() == Sen6xError::WriteNack
+                      ? ScanOutcome::NoAnswer
+                      : ScanOutcome::Unrecognized,
                   id.error());
   auto part = found(step.address, ScanFamily::Sen6x,
                     id->variant ? std::to_underlying(*id->variant) : 0);
@@ -1923,13 +1913,12 @@ template <typename Error>
     break; // the table refuses a row with no solo helper
   case ScanProbe::Ltr553: {
     const auto result = identify_ltr553(io);
-    const auto error =
-        result.identity ? std::optional<Ltr553Error>{} : result.identity.error();
+    const auto error = result.identity ? std::optional<Ltr553Error>{}
+                                       : result.identity.error();
     // A part number and maker that match name the family, also with a
     // revision the header does not know. That error stays in the detail.
     if (error && *error != Ltr553Error::UnknownRevision)
-      return failed(*error == Ltr553Error::IdReadFailed &&
-                            !result.part_id
+      return failed(*error == Ltr553Error::IdReadFailed && !result.part_id
                         ? ScanOutcome::NoAnswer
                         : ScanOutcome::Unrecognized,
                     *error);
@@ -1953,7 +1942,8 @@ template <typename Error>
     const auto status = Aht2x::identify(climate);
     // NotIdentifiable is the only answer when something ACKs (aht2x.h).
     if (!status && status.error() == Aht2xError::NotIdentifiable)
-      return {.outcome = ScanOutcome::Confirmed, .detail = 0,
+      return {.outcome = ScanOutcome::Confirmed,
+              .detail = 0,
               .part = found(step.address, ScanFamily::Aht2x, 0)};
     return failed(ScanOutcome::NoAnswer,
                   status ? Aht2xError::NotIdentifiable : status.error());
@@ -2041,8 +2031,8 @@ template <typename Error>
                         ? ScanOutcome::NoAnswer
                         : ScanOutcome::Unrecognized,
                     id.error());
-    auto part = found(step.address, ScanFamily::Sfa30,
-                      std::to_underlying(id->variant));
+    auto part =
+        found(step.address, ScanFamily::Sfa30, std::to_underlying(id->variant));
     part.serial_text = to_text(id->marking);
     return found_answer(part);
   }
@@ -2054,8 +2044,8 @@ template <typename Error>
                         ? ScanOutcome::NoAnswer
                         : ScanOutcome::Unrecognized,
                     id.error());
-    auto part = found(step.address, ScanFamily::Scd30,
-                      std::to_underlying(id->variant));
+    auto part =
+        found(step.address, ScanFamily::Scd30, std::to_underlying(id->variant));
     part.firmware =
         ScanVersion{.major = id->firmware_major, .minor = id->firmware_minor};
     return found_answer(part);
@@ -2077,19 +2067,18 @@ template <typename Error>
                         : ScanOutcome::Unrecognized,
                     id.error());
     }
-    auto part = found(step.address, ScanFamily::Scd4x,
-                      std::to_underlying(id->variant));
+    auto part =
+        found(step.address, ScanFamily::Scd4x, std::to_underlying(id->variant));
     part.serial = id->serial_number;
     part.id = id->variant_word;
     return found_answer(part);
   }
   case ScanProbe::Sensirion0x69: {
-    const auto first = step.first.value_or(ScanFamily::Sen5x) ==
-                               ScanFamily::Sps30
-                           ? Sensirion0x69Family::Sps30
-                           : Sensirion0x69Family::Sen5x;
-    const auto answer =
-        identify_sensirion_0x69(command_io<Sen5xIo>(io), first);
+    const auto first =
+        step.first.value_or(ScanFamily::Sen5x) == ScanFamily::Sps30
+            ? Sensirion0x69Family::Sps30
+            : Sensirion0x69Family::Sen5x;
+    const auto answer = identify_sensirion_0x69(command_io<Sen5xIo>(io), first);
     if (!answer)
       return failed(answer.error() == Sensirion0x69Error::NoAnswer
                         ? ScanOutcome::NoAnswer
@@ -2106,8 +2095,8 @@ template <typename Error>
   case ScanProbe::Sen6x:
     return run_sen6x(io, step);
   }
-  return {.outcome = ScanOutcome::Unrecognized, .detail = 0,
-          .part = std::nullopt};
+  return {
+      .outcome = ScanOutcome::Unrecognized, .detail = 0, .part = std::nullopt};
 }
 
 // Records whether any transaction of one step succeeded, so a helper that
@@ -2164,8 +2153,8 @@ inline void answered_delay(void *context, std::uint32_t milliseconds) noexcept {
 }
 
 // Holds the board's declaration against what the device said.
-[[nodiscard]] constexpr StepAnswer settle_declared(StepAnswer answer,
-                                                   const ScanStep &step) noexcept {
+[[nodiscard]] constexpr StepAnswer
+settle_declared(StepAnswer answer, const ScanStep &step) noexcept {
   if (!step.declared || !answer.part)
     return answer;
   auto &part = *answer.part;

@@ -10,7 +10,8 @@ the headers in `include/embedded_sensor_codecs/`, in
 
 The first consumer is the OpenSensor firmware
 (walkthru-earth/opensensor-space-firmware). The code came from its
-`firmware/common/sensors/src/` and `firmware/common/logger/src/os_sensor_module.h`.
+`firmware/common/sensors/src/` and
+`firmware/common/logger/src/os_sensor_module.h`.
 
 ## What belongs here
 
@@ -111,10 +112,10 @@ ScioSense, Senseair, Winsen, TE Connectivity, Silicon Labs, Texas Instruments,
 Aosong, Bosch Sensortec or any library). Write from the datasheet. Sensirion's
 Gas Index Algorithm for the SGP40 and SGP41 VOC and NOx Index is separately
 licensed vendor code. Never copy or reimplement it, `sgp4x.h` outputs raw ticks
-only. Never implement or imitate Bosch BSEC, and never claim an IAQ index. If
-third-party code is ever added,
-it keeps its own license and headers, gets a row in `THIRD_PARTY_NOTICES.md`
-and `NOTICE`, and `license` in `idf_component.yml` becomes an SPDX expression.
+only. Never implement or imitate Bosch BSEC, and never claim an IAQ index.
+If third-party code is ever added, it keeps its own license and headers, gets
+a row in `THIRD_PARTY_NOTICES.md` and `NOTICE`, and `license` in
+`idf_component.yml` becomes an SPDX expression.
 
 ## Releases
 

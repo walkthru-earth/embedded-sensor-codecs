@@ -258,8 +258,7 @@ sen5x_scaled(std::uint16_t word, const Sen5xWordFormat &format) noexcept {
   if (word == format.unknown[0] || word == format.unknown[1])
     return std::nullopt;
   if (format.is_signed)
-    return static_cast<float>(std::bit_cast<std::int16_t>(word)) /
-           format.scale;
+    return static_cast<float>(std::bit_cast<std::int16_t>(word)) / format.scale;
   return static_cast<float>(word) / format.scale;
 }
 
@@ -501,7 +500,9 @@ public:
   // empty. That gap is the price of never storing an unknown word as a
   // plausible temperature.
   static constexpr Sen5xWordFormat kPmMass{
-      .is_signed = false, .scale = 10.0f, .unknown = {kUnknownU16, kUnknownU16}};
+      .is_signed = false,
+      .scale = 10.0f,
+      .unknown = {kUnknownU16, kUnknownU16}};
   static constexpr std::array<Sen5xWordFormat, 8> kMeasuredFormat{{
       kPmMass,
       kPmMass,
@@ -536,10 +537,18 @@ public:
   // raw note and the Sensirion driver agree here, so 0xFFFF as raw T is a
   // reading, -0.005 C.
   static constexpr std::array<Sen5xWordFormat, 4> kRawFormat{{
-      {.is_signed = true, .scale = 100.0f, .unknown = {kUnknownI16, kUnknownI16}},
-      {.is_signed = true, .scale = 200.0f, .unknown = {kUnknownI16, kUnknownI16}},
-      {.is_signed = false, .scale = 1.0f, .unknown = {kUnknownU16, kUnknownU16}},
-      {.is_signed = false, .scale = 1.0f, .unknown = {kUnknownU16, kUnknownU16}},
+      {.is_signed = true,
+       .scale = 100.0f,
+       .unknown = {kUnknownI16, kUnknownI16}},
+      {.is_signed = true,
+       .scale = 200.0f,
+       .unknown = {kUnknownI16, kUnknownI16}},
+      {.is_signed = false,
+       .scale = 1.0f,
+       .unknown = {kUnknownU16, kUnknownU16}},
+      {.is_signed = false,
+       .scale = 1.0f,
+       .unknown = {kUnknownU16, kUnknownU16}},
   }};
 
   // `member` comes from identify() or identify_sensirion_0x69(). Leave it
@@ -575,9 +584,12 @@ public:
   // so an SPS30 may NACK it or answer with other data. Either way its reply
   // is not one of the three names. 0xD033 and 0xD100 exist on both. A
   // register device at 0x69, such as a BMI270 with SDO high (BMI270
-  // datasheet 1.6, 6.5), would take the 0xD0 byte as a register address and
-  // the next byte as data to write there. Its register map ends at 0x7E and
-  // it does not say what that write does. Run identify() only on a bus where
+  // datasheet revision 1.6, 6.5), takes the first command byte as a register
+  // address and the next byte as data to write there (6.5.1). Its register
+  // map ends at 0x7E and marks 0x50 and 0x51 reserved (5.2). It does not say
+  // whether bit 7 of an I2C register address is ignored, nor what a write to
+  // 0xD0, 0xD1 or those reserved registers does. sensirion_0x69.h lists what
+  // the datasheet says and does not say. Run identify() only on a bus where
   // nothing but a SEN5x or an SPS30 sits at 0x69.
   [[nodiscard]] std::expected<Sen5xIdentity, Sen5xError> identify() noexcept {
     const auto name = product_name();
@@ -825,12 +837,11 @@ public:
     };
     return Sen5xRawValues{
         .raw = words,
-        .relative_humidity_percent =
-            can.relative_humidity ? sen5x_scaled(words[0], kRawFormat[0])
-                                  : std::nullopt,
-        .temperature_c =
-            can.temperature ? sen5x_scaled(words[1], kRawFormat[1])
-                            : std::nullopt,
+        .relative_humidity_percent = can.relative_humidity
+                                         ? sen5x_scaled(words[0], kRawFormat[0])
+                                         : std::nullopt,
+        .temperature_c = can.temperature ? sen5x_scaled(words[1], kRawFormat[1])
+                                         : std::nullopt,
         .voc_raw = ticks(2, can.voc_index),
         .nox_raw = ticks(3, can.nox_index),
     };
