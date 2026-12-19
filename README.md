@@ -95,7 +95,7 @@ dependencies:
   idf: ">=6.1"
   walkthru-earth/embedded-sensor-codecs:
     git: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"
-    version: "v1.1.0"
+    version: "v1.2.0"
 ```
 
 ESP-IDF 6.1 compiles C++ as `gnu++26` by default. That is fine for the public headers. This component compiles its own source as `gnu++23`, so an SDK default change cannot move its dialect. [`examples/basic`](examples/basic) is a minimal project.
@@ -107,7 +107,7 @@ include(FetchContent)
 FetchContent_Declare(
   embedded_sensor_codecs
   GIT_REPOSITORY https://github.com/walkthru-earth/embedded-sensor-codecs.git
-  GIT_TAG v1.1.0
+  GIT_TAG v1.2.0
 )
 FetchContent_MakeAvailable(embedded_sensor_codecs)
 target_link_libraries(my_app PRIVATE walkthru_earth::embedded_sensor_codecs)
