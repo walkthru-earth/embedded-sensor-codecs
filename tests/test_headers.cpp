@@ -47,7 +47,8 @@ static_assert(codecs::kVersion == EMBEDDED_SENSOR_CODECS_VERSION_STRING);
 static_assert(codecs::kVersionMajor == EMBEDDED_SENSOR_CODECS_VERSION_MAJOR);
 // The decoders run at compile time.
 static_assert(codecs::Max17048::decode(0xd200, 0x6400).millivolts == 4200);
-static_assert(*codecs::Sen6x::decode_sen63c({1, 2, 3, 4, 5, 6, 7}).co2_ppm == 7);
+static_assert(*codecs::Sen6x::decode_sen63c({1, 2, 3, 4, 5, 6, 7}).co2_ppm ==
+              7);
 static_assert(*codecs::Sen6x::decode_measured<codecs::Sen6xVariant::Sen66>(
                    {1, 2, 3, 4, 5, 6, 7, 8, 9})
                    .co2_ppm == 9);
@@ -56,8 +57,8 @@ static_assert(!codecs::Sen6x::decode_measured<codecs::Sen6xVariant::Sen66>(
                    .co2_ppm);
 static_assert(codecs::sensirion_crc8(std::array<std::uint8_t, 2>{0xBE, 0xEF}) ==
               0x92);
-static_assert(*codecs::Sps30::decode_measured_values({0x3F80, 0})
-                   .pm1_ug_m3 == 1.0f);
+static_assert(*codecs::Sps30::decode_measured_values({0x3F80, 0}).pm1_ug_m3 ==
+              1.0f);
 static_assert(*codecs::Sen5x::decode_measured_values(
                    {10, 0, 0, 0, 0, 0, 0, 0}, codecs::Sen5xVariant::Sen55)
                    .pm1_ug_m3 == 1.0f);
@@ -72,7 +73,8 @@ static_assert(codecs::plantower::check_variant(std::nullopt, {}) ==
 static_assert(*codecs::Sgp4x::decode_sgp41({1, 2}).nox_raw_ticks == 2);
 static_assert(*codecs::Sfa30::decode_values({5, 100, 200}).hcho_ppb == 1.0f);
 static_assert(*codecs::Ens160::decode_values(std::array<std::uint8_t, 6>{
-                   0x00, 0x01, 0x00, 0x00, 0x90, 0x01})
+                                                 0x00, 0x01, 0x00, 0x00, 0x90,
+                                                 0x01})
                    .eco2_ppm == 400);
 static_assert(*codecs::Scd4x::decode_measurement({500, 0, 0}).co2_ppm == 500);
 static_assert(*codecs::Scd30::decode_measurement({0x43C8, 0, 0, 0, 0, 0})
