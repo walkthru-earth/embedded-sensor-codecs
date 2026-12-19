@@ -735,6 +735,31 @@ std::unique_ptr<SensirionModel> sen55() {
   return part;
 }
 
+// An SHT2x family part whose second id access starts with `snb3`. Each
+// CRC is the SHT2x CRC-8 with init 0x00. A Si70xx id byte gets a firmware
+// revision only when `firmware` is set.
+std::unique_ptr<SensirionModel> sht2x_part(std::uint8_t snb3,
+                                           std::optional<std::uint8_t> firmware) {
+  const auto crc = [](std::initializer_list<std::uint8_t> bytes) {
+    std::uint8_t value = codecs::Sht2x::kCrcInit;
+    for (const auto byte : bytes)
+      value = codecs::climate_crc8_step(value, byte);
+    return value;
+  };
+  auto part = std::make_unique<SensirionModel>(2);
+  part->replies[0xFCC9] = {snb3, 0x22, crc({snb3, 0x22}),
+                           0x33, 0x44, crc({0x33, 0x44})};
+  Bytes first;
+  for (const std::uint8_t byte : {0x51, 0x52, 0x53, 0x54}) {
+    first.push_back(byte);
+    first.push_back(crc({byte}));
+  }
+  part->replies[0xFA0F] = first;
+  if (firmware)
+    part->replies[0x84B8] = {*firmware};
+  return part;
+}
+
 std::unique_ptr<SensirionModel> scd4x(std::uint16_t variant_word) {
   auto part = std::make_unique<SensirionModel>(2);
   part->answer(0x3682, {0x1122, 0x3344, 0x5566});
@@ -1518,6 +1543,19 @@ void declared_bosch_read_failed() {
   bme280->fails = 0xD0;
   const auto silent = run(*other, bus);
   CHECK(!silent.found_at(0x76));
+
+  // A declared BME68x with 0xD0 0x61, a failing 0x00 and variant_id 0x05.
+  // The step keeps UnknownVariant, not ReadFailed.
+  auto unknown = registers({{0xD0, 0x61}, {0xF0, 0x05}});
+  unknown->fails = 0x00;
+  Bus unknown_bus;
+  unknown_bus.place(0x76, *unknown);
+  const auto kept = run(*other, unknown_bus);
+  const auto kept_part = kept.found_at(0x76);
+  CHECK(kept_part && kept_part->family == ScanFamily::Bme68x);
+  CHECK(kept_part->variant == 0);
+  CHECK(result_at(kept, 0x76, ScanProbe::Bosch)->detail ==
+        std::to_underlying(codecs::BoschIdentifyError::UnknownVariant));
 }
 
 // A member the part reports as unknown stays variant 0 with its error,
@@ -1589,6 +1627,104 @@ void declared_bme68x_unknown_variant() {
           std::to_underlying(codecs::BoschIdentifyError::UnknownVariant));
   }
   CHECK(!part->violated);
+}
+
+// B6. A SEN6x whose product type read cleanly and names no member keeps
+// variant 0 under a declared SEN63C. With both product type reads failed,
+// the name gives the family only and the declared member fills it in.
+void declared_sen6x_unknown_member() {
+  constexpr std::array<ScanDeclared, 1> kSen63c{
+      {{.address = 0x6B,
+        .family = ScanFamily::Sen6x,
+        .variant = std::to_underlying(codecs::Sen6xVariant::Sen63c)}}};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kSen63c});
+  CHECK(plan.has_value());
+
+  auto unknown = sen6x("SEN99", "SEN990000000001");
+  unknown->answer(0xD014, text("SEN6x"));
+  Bus bus;
+  bus.place(0x6B, *unknown);
+  const auto report = run(*plan, bus);
+  const auto part = report.found_at(0x6B);
+  CHECK(part && part->family == ScanFamily::Sen6x);
+  CHECK(part->variant == 0);
+  CHECK(!part->declared);
+  CHECK(result_at(report, 0x6B, ScanProbe::Sen6x)->detail ==
+        std::to_underlying(codecs::Sen6xError::UnknownVariant));
+
+  auto family_only = sen6x("unused", "SEN630000000001");
+  family_only->replies.erase(0xD002);
+  family_only->answer(0xD014, text("SEN63C"));
+  Bus family_bus;
+  family_bus.place(0x6B, *family_only);
+  const auto filled = run(*plan, family_bus);
+  const auto filled_part = filled.found_at(0x6B);
+  CHECK(filled_part && filled_part->variant ==
+                           std::to_underlying(codecs::Sen6xVariant::Sen63c));
+  CHECK(filled_part->declared);
+}
+
+// A SEN5x product name of the "SEN5x" form that names no member keeps
+// variant 0 under a declared SEN55.
+void declared_sen5x_unknown_member() {
+  auto part = std::make_unique<SensirionModel>(2);
+  part->answer(0xD014, text("SEN59"));
+  part->answer(0xD033, text("5E59000000000042"));
+  part->answer(0xD100, {0x0200});
+  Bus bus;
+  bus.place(0x69, *part);
+  constexpr std::array<ScanDeclared, 1> kSen55{
+      {{.address = 0x69,
+        .family = ScanFamily::Sen5x,
+        .variant = std::to_underlying(codecs::Sen5xVariant::Sen55)}}};
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .reserved = {}, .absent = {}, .excluded = {}, .declared = kSen55});
+  CHECK(plan.has_value());
+  const auto report = run(*plan, bus);
+  const auto found_part = report.found_at(0x69);
+  CHECK(found_part && found_part->family == ScanFamily::Sen5x);
+  CHECK(found_part->variant == 0);
+  CHECK(!found_part->declared);
+  CHECK(result_at(report, 0x69, ScanProbe::Sen5x)->outcome ==
+        ScanOutcome::Found);
+}
+
+// A Si70xx names itself in SNB_3. A declared Si7021 does not replace an
+// Sht2xCompatible answer whose SNB_3 is another byte, here 0x06. It does
+// fill in one whose SNB_3 is 0x15 and whose firmware read failed. A
+// declared SHT21 fills in any Sht2xCompatible answer, since those parts
+// do not name themselves.
+void declared_sht2x_member() {
+  const auto scan = [](codecs::Sht2xVariant declared, SensirionModel &model) {
+    const std::array<ScanDeclared, 1> entry{
+        {{.address = 0x40,
+          .family = ScanFamily::Sht2x,
+          .variant = std::to_underlying(declared)}}};
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .reserved = {}, .absent = {}, .excluded = {}, .declared = entry});
+    CHECK(plan.has_value());
+    Bus bus;
+    bus.place(0x40, model);
+    const auto report = run(*plan, bus);
+    const auto part = report.found_at(0x40);
+    CHECK(part && part->family == ScanFamily::Sht2x);
+    return *part;
+  };
+  using codecs::Sht2xVariant;
+  const auto si7006 = sht2x_part(0x06, std::nullopt);
+  const auto other = scan(Sht2xVariant::Si7021, *si7006);
+  CHECK(other.variant == std::to_underlying(Sht2xVariant::Sht2xCompatible));
+  CHECK(!other.declared);
+
+  const auto no_firmware = sht2x_part(codecs::Sht2x::kIdSi7021, std::nullopt);
+  const auto own = scan(Sht2xVariant::Si7021, *no_firmware);
+  CHECK(own.variant == std::to_underlying(Sht2xVariant::Si7021));
+  CHECK(own.declared);
+
+  const auto sht21 = scan(Sht2xVariant::Sht21, *si7006);
+  CHECK(sht21.variant == std::to_underlying(Sht2xVariant::Sht21));
+  CHECK(sht21.declared);
 }
 
 // An SPS30 preference changes the order only. A SEN55 at 0x69 fails the
@@ -1664,6 +1800,9 @@ int main() {
   declared_unknown_member();
   declared_bme68x_unknown_variant();
   sps30_first_is_order_only();
+  declared_sen6x_unknown_member();
+  declared_sen5x_unknown_member();
+  declared_sht2x_member();
   warm_boot();
   scd4x_variant_unavailable();
   asleep_sps30();

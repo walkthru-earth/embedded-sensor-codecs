@@ -1590,8 +1590,10 @@ struct StepAnswer {
   ScanOutcome outcome = ScanOutcome::NoAnswer;
   std::uint8_t detail = 0;
   std::optional<ScanFound> part{};
-  // The part named its family and reported a member or revision the header
-  // does not know. A declared member never replaces that variant 0.
+  // The part's own id rules out filling in the declared member. It named
+  // its family and a member or revision the header does not know, or, for
+  // an SHT2x, its Si70xx id byte is not the declared Si70xx member's. A
+  // declared member never replaces the variant then.
   bool member_unknown = false;
 };
 
@@ -1639,6 +1641,29 @@ from_hdc1080(const Hdc1080Identity &id) noexcept {
   part.serial = id.serial;
   part.id = id.device_id;
   return part;
+}
+
+// A Si70xx names itself in SNB_3, the first byte of the second id access
+// (Si7021-A20 5.3). Sht2x::identify() reports Sht2xCompatible for any other
+// byte, and for a Si70xx byte when the firmware revision read fails. The
+// identity keeps SNB_3 in bits 15 to 8 of the serial (Sht2x::serial_from_id).
+// A declared Si7013, Si7020 or Si7021 fills in that answer only when SNB_3
+// is its own id. Another byte is the part saying it is not that member.
+[[nodiscard]] constexpr bool
+sht2x_rules_out(const Sht2xIdentity &id, std::uint8_t declared) noexcept {
+  if (id.variant != Sht2xVariant::Sht2xCompatible)
+    return false;
+  const auto snb3 = static_cast<std::uint8_t>((id.serial >> 8) & 0xFFu);
+  switch (static_cast<Sht2xVariant>(declared)) {
+  case Sht2xVariant::Si7013:
+    return snb3 != Sht2x::kIdSi7013;
+  case Sht2xVariant::Si7020:
+    return snb3 != Sht2x::kIdSi7020;
+  case Sht2xVariant::Si7021:
+    return snb3 != Sht2x::kIdSi7021;
+  default:
+    return false;
+  }
 }
 
 [[nodiscard]] inline StepAnswer
@@ -1832,7 +1857,16 @@ inline void run_prepare(const I2cScanIo &io, const ScanStep &step,
   if (id->firmware)
     part.firmware =
         ScanVersion{.major = id->firmware->major, .minor = id->firmware->minor};
-  return found_answer(part);
+  auto answer = found_answer(part);
+  // A product type that read cleanly and names no member is an unknown
+  // member, sen6x.h identify() step 1. With no product type, both reads
+  // failed and only the name gave the family, so a declaration may fill
+  // in the member.
+  if (id->product_type && !id->variant) {
+    answer.detail = std::to_underlying(Sen6xError::UnknownVariant);
+    answer.member_unknown = true;
+  }
+  return answer;
 }
 
 // The 0x69 answer, then the family's own identify() for the serial and the
@@ -1859,7 +1893,12 @@ from_0x69(const I2cScanIo &io, std::uint8_t address,
     part.firmware =
         ScanVersion{.major = id->firmware.major, .minor = id->firmware.minor};
   }
-  return found_answer(part);
+  auto step_answer = found_answer(part);
+  // A SEN5x answer always comes from a product name that read cleanly. No
+  // member means the name has the "SEN5x" form and is none of SEN50, SEN54
+  // and SEN55 (sen5x.h), an unknown member.
+  step_answer.member_unknown = !answer.sen5x.has_value();
+  return step_answer;
 }
 
 // One step of sensirion_0x69.h alone. Its detail is the family's own
@@ -1931,7 +1970,9 @@ template <typename Error>
                         ? ScanOutcome::NoAnswer
                         : ScanOutcome::Unrecognized,
                     id.error());
-    return found_answer(from_sht2x(step.address, *id));
+    auto answer = found_answer(from_sht2x(step.address, *id));
+    answer.member_unknown = sht2x_rules_out(*id, step.declared_variant);
+    return answer;
   }
   case ScanProbe::Hdc1080: {
     const auto id = Hdc1080::identify(climate);
