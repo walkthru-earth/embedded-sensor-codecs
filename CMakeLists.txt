@@ -190,10 +190,11 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "constraints not satisfied")
         # The 7 word reply against the 9 word SEN66 extent. Clang prints
         # "7>' to 'const array<[...], value_words(...) aka 9>", GCC prints
-        # "7>' to 'const std::array<short unsigned int, 9>". Under a UTF-8
-        # locale GCC quotes with U+2018 and U+2019, so [^ ]* takes any quote.
+        # "7>' to 'const std::array<short unsigned int, 9>".
+        # expect_build_failure.cmake runs the compiler in the C locale, so
+        # GCC quotes with ASCII ' as clang does.
         embedded_sensor_codecs_refused(sen6x_wrong_value_words
-            "7>[^ ]* to [^ ]*const (std::)?array<[^>]*9>")
+            "7>' to 'const (std::)?array<[^>]*9>")
         # The guard name, then ' (clang) or ( (GCC), so the needle cannot
         # match the negative source's own file name.
         embedded_sensor_codecs_refused(sen6x_unknown_variant_words
@@ -225,18 +226,20 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
             "module_rename_column_not_selected")
         embedded_sensor_codecs_refused(rename_repeated_column
             "module_rename_column_repeated")
-        # A fixed extent span refuses a buffer of the wrong size. Clang
-        # prints "no viable conversion from" and GCC "cannot convert", both
-        # name the array and the span on one line. GCC may quote them with
-        # UTF-8 quotes, so the needle matches no quote character.
+        # A fixed extent span refuses a buffer of the wrong size. GCC prints
+        # "cannot convert 'const std::array<unsigned char, 25>' to
+        # 'std::span<const unsigned char, 26>'". Clang prints "no viable
+        # conversion from 'const std::array<std::uint8_t, 25>' (aka 'const
+        # array<unsigned char, 25>') to 'std::span<const std::uint8_t, ...",
+        # so [)]? takes the closing parenthesis of its aka.
         embedded_sensor_codecs_refused(bme280_short_calibration
-            "array<unsigned char, 25>.* to .*span<const")
+            "array<unsigned char, 25>'[)]? to 'std::span<const")
         embedded_sensor_codecs_refused(bme68x_short_field
-            "array<unsigned char, 16>.* to .*span<const")
+            "array<unsigned char, 16>'[)]? to 'std::span<const")
         embedded_sensor_codecs_refused(bmp3xx_short_trim
-            "array<unsigned char, 20>.* to .*span<const")
+            "array<unsigned char, 20>'[)]? to 'std::span<const")
         embedded_sensor_codecs_refused(bmp5xx_short_data
-            "array<unsigned char, 5>.* to .*span<const")
+            "array<unsigned char, 5>'[)]? to 'std::span<const")
         embedded_sensor_codecs_refused(bosch_dropped_identity "nodiscard")
         embedded_sensor_codecs_refused(scan_dropped_plan "nodiscard")
         embedded_sensor_codecs_refused(scan_dropped_report "nodiscard")

@@ -13,8 +13,12 @@ set(config_args "")
 if(CONFIG)
     set(config_args --config "${CONFIG}")
 endif()
+# The compiler runs in the C locale, so GCC quotes with ASCII ' and the
+# needles do not depend on the locale of the shell that runs ctest. Under a
+# UTF-8 locale GCC quotes with U+2018 and U+2019.
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" --build "${BUILD_DIR}" --target "${TARGET}" ${config_args}
+    COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C LANG=C
+        "${CMAKE_COMMAND}" --build "${BUILD_DIR}" --target "${TARGET}" ${config_args}
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output
     ERROR_VARIABLE output)
