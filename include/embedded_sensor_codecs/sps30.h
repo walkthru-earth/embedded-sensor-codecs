@@ -128,15 +128,15 @@ struct Sps30Command {
 // diagnostics, in datasheet order.
 struct Sps30Values {
   std::array<std::uint32_t, 10> raw{};
-  std::optional<float> pm1_ug_m3;      // mass concentration PM1.0
-  std::optional<float> pm25_ug_m3;     // mass concentration PM2.5
-  std::optional<float> pm4_ug_m3;      // mass concentration PM4.0
-  std::optional<float> pm10_ug_m3;     // mass concentration PM10
-  std::optional<float> pm0p5_per_cm3;  // number concentration PM0.5
-  std::optional<float> pm1_per_cm3;    // number concentration PM1.0
-  std::optional<float> pm2p5_per_cm3;  // number concentration PM2.5
-  std::optional<float> pm4_per_cm3;    // number concentration PM4.0
-  std::optional<float> pm10_per_cm3;   // number concentration PM10
+  std::optional<float> pm1_ug_m3;     // mass concentration PM1.0
+  std::optional<float> pm25_ug_m3;    // mass concentration PM2.5
+  std::optional<float> pm4_ug_m3;     // mass concentration PM4.0
+  std::optional<float> pm10_ug_m3;    // mass concentration PM10
+  std::optional<float> pm0p5_per_cm3; // number concentration PM0.5
+  std::optional<float> pm1_per_cm3;   // number concentration PM1.0
+  std::optional<float> pm2p5_per_cm3; // number concentration PM2.5
+  std::optional<float> pm4_per_cm3;   // number concentration PM4.0
+  std::optional<float> pm10_per_cm3;  // number concentration PM10
   std::optional<float> typical_particle_size_um;
 };
 
@@ -300,8 +300,8 @@ public:
   // format. The first reading follows about kMeasurementIntervalMs later.
   [[nodiscard]] std::expected<void, Sps30Error> start_measurement() noexcept {
     return send_words(kStartMeasurement,
-                      std::array<std::uint16_t, 1>{static_cast<std::uint16_t>(
-                          kOutputFormatFloat << 8)});
+                      std::array<std::uint16_t, 1>{
+                          static_cast<std::uint16_t>(kOutputFormatFloat << 8)});
   }
 
   // Measurement mode only, firmware 1.0. Back to idle mode.
@@ -484,8 +484,8 @@ public:
   decode_measured_values(const std::array<std::uint16_t, 20> &words) noexcept {
     Sps30Values values{};
     for (std::size_t i = 0; i < values.raw.size(); ++i)
-      values.raw[i] = join(std::array<std::uint16_t, 2>{words[i * 2],
-                                                        words[i * 2 + 1]});
+      values.raw[i] =
+          join(std::array<std::uint16_t, 2>{words[i * 2], words[i * 2 + 1]});
     values.pm1_ug_m3 = finite(values.raw[0]);
     values.pm25_ug_m3 = finite(values.raw[1]);
     values.pm4_ug_m3 = finite(values.raw[2]);

@@ -258,8 +258,7 @@ sen5x_scaled(std::uint16_t word, const Sen5xWordFormat &format) noexcept {
   if (word == format.unknown[0] || word == format.unknown[1])
     return std::nullopt;
   if (format.is_signed)
-    return static_cast<float>(std::bit_cast<std::int16_t>(word)) /
-           format.scale;
+    return static_cast<float>(std::bit_cast<std::int16_t>(word)) / format.scale;
   return static_cast<float>(word) / format.scale;
 }
 
@@ -501,7 +500,9 @@ public:
   // empty. That gap is the price of never storing an unknown word as a
   // plausible temperature.
   static constexpr Sen5xWordFormat kPmMass{
-      .is_signed = false, .scale = 10.0f, .unknown = {kUnknownU16, kUnknownU16}};
+      .is_signed = false,
+      .scale = 10.0f,
+      .unknown = {kUnknownU16, kUnknownU16}};
   static constexpr std::array<Sen5xWordFormat, 8> kMeasuredFormat{{
       kPmMass,
       kPmMass,
@@ -536,10 +537,18 @@ public:
   // raw note and the Sensirion driver agree here, so 0xFFFF as raw T is a
   // reading, -0.005 C.
   static constexpr std::array<Sen5xWordFormat, 4> kRawFormat{{
-      {.is_signed = true, .scale = 100.0f, .unknown = {kUnknownI16, kUnknownI16}},
-      {.is_signed = true, .scale = 200.0f, .unknown = {kUnknownI16, kUnknownI16}},
-      {.is_signed = false, .scale = 1.0f, .unknown = {kUnknownU16, kUnknownU16}},
-      {.is_signed = false, .scale = 1.0f, .unknown = {kUnknownU16, kUnknownU16}},
+      {.is_signed = true,
+       .scale = 100.0f,
+       .unknown = {kUnknownI16, kUnknownI16}},
+      {.is_signed = true,
+       .scale = 200.0f,
+       .unknown = {kUnknownI16, kUnknownI16}},
+      {.is_signed = false,
+       .scale = 1.0f,
+       .unknown = {kUnknownU16, kUnknownU16}},
+      {.is_signed = false,
+       .scale = 1.0f,
+       .unknown = {kUnknownU16, kUnknownU16}},
   }};
 
   // `member` comes from identify() or identify_sensirion_0x69(). Leave it
@@ -828,12 +837,11 @@ public:
     };
     return Sen5xRawValues{
         .raw = words,
-        .relative_humidity_percent =
-            can.relative_humidity ? sen5x_scaled(words[0], kRawFormat[0])
-                                  : std::nullopt,
-        .temperature_c =
-            can.temperature ? sen5x_scaled(words[1], kRawFormat[1])
-                            : std::nullopt,
+        .relative_humidity_percent = can.relative_humidity
+                                         ? sen5x_scaled(words[0], kRawFormat[0])
+                                         : std::nullopt,
+        .temperature_c = can.temperature ? sen5x_scaled(words[1], kRawFormat[1])
+                                         : std::nullopt,
         .voc_raw = ticks(2, can.voc_index),
         .nox_raw = ticks(3, can.nox_index),
     };
