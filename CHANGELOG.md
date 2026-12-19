@@ -124,13 +124,16 @@ All notable changes to this project are listed here. The format follows
   both name a part, and confirms a BMP5xx with REV_ID. Each read writes its
   register number first, so never probe where a TCA9548A or compatible
   switch may sit at 0x76 or 0x77, or where an SHT4x may sit at 0x46.
-- `i2c_scan.h`. `plan_scan()` builds an ordered, read-only scan of one I2C
-  bus from a `ScanBoard`, skips each risky or unknown pair with a typed
-  `ScanSkipReason`, and runs at build time. `run_scan(plan, io)` reports
-  each part with its member, serial and firmware, and `Ambiguous` or
-  `Conflict` instead of a guess. `ScanHazard` has the values 1 to 9, from
-  `I2cSwitch` to `UncheckedNeighbour`, and `kScanTable` lists every address
-  and family pair with its hazards.
+- `i2c_scan.h`. `plan_scan()` builds an ordered scan of one I2C bus from a
+  `ScanBoard`, skips each risky or unknown pair with a typed
+  `ScanSkipReason`, and runs at build time. Its identify steps change no
+  setting. They send only the register pointers and read commands their
+  reads need. The optional SCD4x and SEN6x warm-boot prepares are the steps
+  that change a sensor's mode, and they stop its measurement.
+  `run_scan(plan, io)` reports each part with its member, serial and
+  firmware, and `Ambiguous` or `Conflict` instead of a guess. `ScanHazard`
+  has the values 1 to 9, from `I2cSwitch` to `UncheckedNeighbour`, and
+  `kScanTable` lists every address and family pair with its hazards.
 - `I2cScanIo::millis`, a monotonic millisecond clock. `run_scan()` needs it
   only for a plan with the SEN6x warm boot step, and keeps the time of that
   stop in `ScanReport::sen6x_stopped_ms`.
