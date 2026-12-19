@@ -1,5 +1,5 @@
 version: "1.2.0"
-description: "C++23 sensor codecs for ESP-IDF. Plantower PMS family frames (24, 32 and 40 bytes) with variant detection and passive mode commands, Sensirion SEN6x family (SEN62, SEN63C, SEN65, SEN66, SEN68, SEN69C) I2C driver with CRC-8, per variant decode, identify and command gating, the Sensirion SPS30 I2C driver with float decode, LTR-553 and MAX17048 register drivers over borrowed bus callbacks, and the board-neutral OpenSensor module init error, column mapping and board renames. No heap, no exceptions."
+description: "C++23 sensor codecs for ESP-IDF over borrowed bus callbacks, with read-only identify, per variant decode and command gating. Plantower PMS frames with layout detection, Sensirion SEN5x, SEN6x, SPS30, SGP4x, SFA30, SCD4x, SCD30, SHT4x, SHT3x and SHT2x, TE HTU21D, Silicon Labs Si70xx, TI HDC1080, Aosong AHT, ScioSense ENS160, Senseair S8, Winsen MH-Z19, Bosch BMP280, BME280, BME68x, BMP3xx and BMP5xx, Lite-On LTR-553 and Analog Devices MAX17048, a read-only I2C scan planner, and the board-neutral OpenSensor module column mapping. No heap, no exceptions."
 url: "https://github.com/walkthru-earth/embedded-sensor-codecs"
 repository: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"
 documentation: "https://github.com/walkthru-earth/embedded-sensor-codecs#readme"
@@ -15,6 +15,9 @@ tags:
   - air-quality
   - plantower
   - sensirion
+  - bosch
+  - co2
+  - humidity
   - i2c
   - esp-idf
   - cpp23
