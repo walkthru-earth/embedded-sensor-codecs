@@ -138,7 +138,7 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
                 test_scd4x test_scd30 test_senseair_s8 test_mhz19 test_module
                 test_sht4x test_sht3x test_sht2x test_hdc1080 test_aht2x
                 test_climate_identify test_bme280 test_bme68x test_bmp3xx
-                test_bmp5xx test_bosch_identify test_headers)
+                test_bmp5xx test_bosch_identify test_i2c_scan test_headers)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.
@@ -181,6 +181,7 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(sgp4x_dropped_result "nodiscard")
         embedded_sensor_codecs_refused(sfa30_dropped_result "nodiscard")
         embedded_sensor_codecs_refused(ens160_dropped_result "nodiscard")
+        embedded_sensor_codecs_refused(ltr553_dropped_identity "nodiscard")
         embedded_sensor_codecs_refused(sgp4x_short_reply "decode_words")
         embedded_sensor_codecs_refused(ens160_short_values "decode_values")
         # GCC and clang both say "constraints not satisfied" for a failed
@@ -237,6 +238,24 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(bmp5xx_short_data
             "array<unsigned char, 5>.* to .*span<const")
         embedded_sensor_codecs_refused(bosch_dropped_identity "nodiscard")
+        embedded_sensor_codecs_refused(scan_dropped_plan "nodiscard")
+        embedded_sensor_codecs_refused(scan_dropped_report "nodiscard")
+        embedded_sensor_codecs_refused(scan_rows_out_of_order
+            "scan_table_rows_out_of_order[(']")
+        embedded_sensor_codecs_refused(scan_row_outside_family
+            "scan_table_row_outside_family[(']")
+        embedded_sensor_codecs_refused(scan_family_address_missing
+            "scan_table_family_address_missing[(']")
+        embedded_sensor_codecs_refused(scan_group_hazards_differ
+            "scan_table_group_hazards_differ[(']")
+        embedded_sensor_codecs_refused(scan_probe_wrong
+            "scan_table_probe_wrong[(']")
+        embedded_sensor_codecs_refused(scan_row_without_helper
+            "scan_table_probe_wrong[(']")
+        embedded_sensor_codecs_refused(scan_group_wrong
+            "scan_table_group_wrong[(']")
+        embedded_sensor_codecs_refused(scan_group_address_wrong
+            "scan_table_group_wrong[(']")
         # GCC and clang both print the static_assert message after
         # "static assertion failed" on one line.
         embedded_sensor_codecs_refused(overlapping_slots

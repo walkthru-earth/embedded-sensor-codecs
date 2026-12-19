@@ -176,6 +176,11 @@ struct Max17048Io {
 class Max17048 {
 public:
   static constexpr std::uint8_t kAddress = 0x36; // 7-bit
+  // The one 7-bit address. The datasheet (19-6171 Rev 7, Slave Address)
+  // fixes it at 0x6C for a write and 0x6D for a read, 0x36 as 7 bits. No
+  // register names the part. VERSION (0x08) is the production version of
+  // the IC, so a scan cannot tell a MAX17048 from another part at 0x36.
+  static constexpr std::array<std::uint8_t, 1> kAddresses{kAddress};
   static constexpr std::uint8_t kRegVcell = 0x02;
   static constexpr std::uint8_t kRegSoc = 0x04;
   static constexpr std::uint8_t kRegMode = 0x06;

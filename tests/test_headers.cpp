@@ -13,6 +13,7 @@
 #include "embedded_sensor_codecs/climate_identify.h"
 #include "embedded_sensor_codecs/ens160.h"
 #include "embedded_sensor_codecs/hdc1080.h"
+#include "embedded_sensor_codecs/i2c_scan.h"
 #include "embedded_sensor_codecs/ltr553.h"
 #include "embedded_sensor_codecs/max17048.h"
 #include "embedded_sensor_codecs/mhz19.h"
@@ -101,6 +102,8 @@ static_assert(codecs::Bmp3xx::measurement_time_us(codecs::Bmp3xxVariant::Bmp390,
                                                   {}) == 4829);
 static_assert(codecs::classify_bosch(0x76, 0x60, 0x60, std::nullopt).error() ==
               codecs::BoschIdentifyError::Ambiguous);
+// The scan planner runs at compile time.
+static_assert(codecs::plan_scan(codecs::ScanBoard{})->step_count == 4);
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};

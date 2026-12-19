@@ -55,6 +55,7 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h` | none, written here | | The datasheets above, TI INA219 datasheet SBOS448G and the Bosch BMP581 and BMP585 datasheets for the parts that share the addresses |
 | `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
 | `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here | | The Bosch Sensortec datasheets listed below, the TI TCA9548A datasheet and the Sensirion SHT4x datasheet. Register widths and the BME68x variant id values were read from the Bosch BME68x Sensor API as facts. No Bosch driver code and no BSEC |
+| `include/embedded_sensor_codecs/i2c_scan.h`, `tests/test_i2c_scan.cpp` | none, written here for 1.2.0 | | The family headers of this library and the datasheets they cite, and the SMBus specification version 3.3 section 6.5.1 for the Quick Command note. No vendor or library code |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
 ## Sensirion's own SEN63C driver
@@ -123,7 +124,8 @@ scale factors and timings. Facts are not copied code.
 | ScioSense ENS160 | ENS160 datasheet, version 1.3, SC-001224-DS-9, 2023-03-29 |
 | Awinic AW9523B, ST LPS22HB, ST LPS25HB, Analog Devices ADXL345 | Checked only for what a gas sensor identify transaction does to them at a shared address. AW9523B datasheet V1.1.1 (May 2016), LPS22HB DocID027083 Rev 6, LPS25HB DocID027112 Rev 4, ADXL345 datasheet Rev. G (table 19) |
 | Lite-On LTR-553ALS-WA | Datasheet Rev 1.0, as published by M5Stack for the CoreS3, https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/core/K128%20CoreS3/LTR-553ALS-WA.PDF |
-| Analog Devices MAX17048 | MAX17048/MAX17049 datasheet |
+| Lite-On LTR-559ALS-01 | Datasheet Rev B, effective 07/09/2014, https://optoelectronics.liteon.com/upload/download/DS86-2013-0003/LTR-559ALS-01_DS_V1.pdf. Used only for the fact that its address and id bytes match the LTR-553 |
+| Analog Devices MAX17048 | MAX17048/MAX17049 datasheet, 19-6171 Rev 7, 11/16, https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17048-MAX17049.pdf |
 | Sensirion SCD40, SCD41, SCD43 | SCD4x datasheet, version 1.7, April 2025, https://sensirion.com/resource/datasheet/scd4x |
 | Sensirion SCD30 | SCD30 Interface Description, version 1.0 D1, May 2020, https://sensirion.com/resource/user_guide/scd30/interface_description, and SCD30 datasheet, version 1.0 D1, May 2020 |
 | Senseair S8 | TDE2067 Modbus on Senseair S8, revision 3, and revision 6 (2023), and PSP0126 Senseair S8 LP product specification, revision 17, 2024 |
@@ -148,4 +150,5 @@ scale factors and timings. Facts are not copied code.
 | Bosch Sensortec BMP390 | BST-BMP390-DS002-07, revision 1.7, March 2021 |
 | Bosch Sensortec BMP581 | BST-BMP581-DS004-13, revision 1.13, April 2025 |
 | Bosch Sensortec BMP585 | BST-BMP585-DS003-02, revision 1.2, March 2024 |
+| SMBus | System Management Bus (SMBus) Specification, version 3.3, 12 May 2024, System Management Interface Forum, section 6.5.1 Quick Command, for the `probe` note of `i2c_scan.h` |
 | Texas Instruments TCA9548A | SCPS207H, May 2012, revised September 2024, for what the Bosch id reads do to a switch at 0x76 or 0x77 |
