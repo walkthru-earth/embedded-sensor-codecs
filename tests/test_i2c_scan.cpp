@@ -1666,8 +1666,29 @@ void declared_sen6x_unknown_member() {
 }
 
 // A SEN5x product name of the "SEN5x" form that names no member keeps
-// variant 0 under a declared SEN55.
+// variant 0 under a declared SEN55. Both 0x69 paths flag it, the solo
+// SEN5x probe and identify_sensirion_0x69(), since both go through
+// from_0x69().
 void declared_sen5x_unknown_member() {
+  auto sen56 = std::make_unique<SensirionModel>(2);
+  sen56->answer(0xD014, text("SEN56"));
+  sen56->answer(0xD033, text("5E56000000000042"));
+  sen56->answer(0xD100, {0x0200});
+  Bus combined_bus;
+  combined_bus.place(0x69, *sen56);
+  const auto io = combined_bus.io();
+  const auto combined = codecs::identify_sensirion_0x69(
+      codecs::scan_detail::command_io<codecs::Sen5xIo>(io));
+  CHECK(combined && combined->family == codecs::Sensirion0x69Family::Sen5x);
+  CHECK(!combined->sen5x);
+  const auto mapped = codecs::scan_detail::from_0x69(io, 0x69, *combined);
+  CHECK(mapped.member_unknown);
+  CHECK(mapped.part && mapped.part->variant == 0);
+  const auto open_report = run(*kOpen, combined_bus);
+  const auto open_part = open_report.found_at(0x69);
+  CHECK(open_part && open_part->family == ScanFamily::Sen5x);
+  CHECK(open_part->variant == 0);
+
   auto part = std::make_unique<SensirionModel>(2);
   part->answer(0xD014, text("SEN59"));
   part->answer(0xD033, text("5E59000000000042"));
