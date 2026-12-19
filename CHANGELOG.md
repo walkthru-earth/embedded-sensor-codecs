@@ -20,9 +20,11 @@ All notable changes to this project are listed here. The format follows
   project heuristic, tells the three 32 byte layouts apart from distinct
   updates after the 30 s settle time and an optional `PmsReference`
   temperature and humidity. Its states are `Pinned`, `Unknown`, `Locked`
-  and `Fault`, and data words 11 to 13 stay empty until it locks.
-  `Parser::identify()`, `evidence()`, `reset_detection()` and
-  `note_wake()`. It needs bench validation before anyone relies on it.
+  and `Fault` (`PmsDetection`), and data words 11 to 13 stay empty until it
+  locks. `Parser::identify()` returns a `PmsIdentity` or a `PmsError`
+  (`NoFrame`, `Undetermined`, `Fault`). Also `evidence()`,
+  `reset_detection()` and `note_wake()`. It needs bench validation before
+  anyone relies on it.
 - `PmsEvidence` counters. `distinct_updates` counts frames that passed the
   distinct update gates since the last wake or reset. `against_pmsx003`,
   `against_pms5003t` and `against_pms5003s` count contradictions of each
@@ -156,7 +158,8 @@ All notable changes to this project are listed here. The format follows
   and a sensor whose variant is not known, as datasheet 4.8.1 says. Callers
   that never identify see no change.
 - `Sen6x::read_sen63c_values()` returns `NotSupported` once another variant
-  is identified or assumed.
+  is identified or assumed, or once `identify()` finds a family member of
+  unknown variant.
 - The Plantower failure counters. An auto mode parser accepts the length
   words 20, 28 and 36, and a pinned one only its variant's length. A length
   word of 4 is a length failure outside an answer window, as in 1.1.0.
@@ -182,10 +185,6 @@ All notable changes to this project are listed here. The format follows
 
 ### Fixed
 
-- A Plantower header that a resync moves to the front is checked at once,
-  its length word and any whole frame already in the buffer. So in auto
-  mode a false header that claims 40 bytes no longer swallows a real 32
-  byte frame.
 - `sen6x.h` built with GCC 16 at -O3 with ASan and UBSan raised
   -Wmaybe-uninitialized on two empty `std::optional` members. They are now
   plain value-initialized fields, with no change in behaviour or API.
