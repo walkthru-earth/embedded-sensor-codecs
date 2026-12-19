@@ -172,9 +172,10 @@ enum class ScanHazard : std::uint8_t {
   // SHT4x probe at 0x46.
   Bmp5xxAt0x46 = 4,
   // An IMU with a register map. A QMI8658A at 0x6B (sen6x.h) or a BMI270 at
-  // 0x69 (sen5x.h, sps30.h). A Sensirion command write reaches it as
-  // register 0xD0 and one data byte, and its datasheet does not say what
-  // that write does.
+  // 0x69 (sensirion_0x69.h). A Sensirion command write reaches it as a
+  // register address of 0xD0 or 0xD1 and one data byte. Neither datasheet
+  // says what that write does. A BMI270 at 0x68 (SDO low) is no hazard here,
+  // because no family in this library uses 0x68.
   Imu = 5,
   // A register addressed part with a writable register 0xFC at 0x40 or
   // 0x41, such as the ES7210 audio codec. The SHT2x id command 0xFC 0xC9

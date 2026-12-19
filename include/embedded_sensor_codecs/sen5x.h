@@ -575,9 +575,12 @@ public:
   // so an SPS30 may NACK it or answer with other data. Either way its reply
   // is not one of the three names. 0xD033 and 0xD100 exist on both. A
   // register device at 0x69, such as a BMI270 with SDO high (BMI270
-  // datasheet 1.6, 6.5), would take the 0xD0 byte as a register address and
-  // the next byte as data to write there. Its register map ends at 0x7E and
-  // it does not say what that write does. Run identify() only on a bus where
+  // datasheet revision 1.6, 6.5), takes the first command byte as a register
+  // address and the next byte as data to write there (6.5.1). Its register
+  // map ends at 0x7E and marks 0x50 and 0x51 reserved (5.2). It does not say
+  // whether bit 7 of an I2C register address is ignored, nor what a write to
+  // 0xD0, 0xD1 or those reserved registers does. sensirion_0x69.h lists what
+  // the datasheet says and does not say. Run identify() only on a bus where
   // nothing but a SEN5x or an SPS30 sits at 0x69.
   [[nodiscard]] std::expected<Sen5xIdentity, Sen5xError> identify() noexcept {
     const auto name = product_name();
