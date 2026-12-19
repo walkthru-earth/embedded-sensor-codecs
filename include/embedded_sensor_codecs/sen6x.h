@@ -886,7 +886,7 @@ public:
   // non-Sensirion device almost surely fails its CRC.
   [[nodiscard]] std::expected<Sen6xIdentity, Sen6xError> identify() noexcept {
     identified_ = false;
-    variant_.reset();
+    variant_ = kNoVariant;
     firmware_.reset();
     Sen6xIdentity identity;
     auto type = product_type();
@@ -905,7 +905,7 @@ public:
         return std::unexpected(Sen6xError::UnknownVariant);
     }
     identified_ = true;
-    variant_ = identity.variant;
+    variant_ = identity.variant.value_or(kNoVariant);
     if (const auto serial = serial_number(); serial)
       identity.serial_number = *serial;
     if (const auto read = version(); read)
@@ -929,6 +929,8 @@ public:
 
   // The variant identify() or assume_variant() found, empty when none did.
   [[nodiscard]] constexpr std::optional<Sen6xVariant> variant() const noexcept {
+    if (variant_ == kNoVariant)
+      return std::nullopt;
     return variant_;
   }
   // The firmware version the last successful version() read, since the last
@@ -974,10 +976,10 @@ public:
   // variant that has no such window.
   [[nodiscard]] constexpr std::uint32_t
   conditioning_left_ms(std::uint32_t now_ms) const noexcept {
-    if (!co2_window_applies() || !last_start_ms_.has_value() ||
-        restart_allowed(*last_start_ms_, now_ms))
+    if (!co2_window_applies() || !started_ ||
+        restart_allowed(last_start_ms_, now_ms))
       return 0;
-    return kCo2ConditioningMs - (now_ms - *last_start_ms_);
+    return kCo2ConditioningMs - (now_ms - last_start_ms_);
   }
 
   // Starts continuous measurement. `now_ms` is a monotonic millisecond clock.
@@ -993,6 +995,7 @@ public:
     if (conditioning_left_ms(now_ms) != 0)
       return std::unexpected(Sen6xError::RestartTooSoon);
     last_start_ms_ = now_ms;
+    started_ = true;
     return send(kStartContinuousMeasurement);
   }
 
@@ -1020,6 +1023,7 @@ public:
     if (!io_ready())
       return std::unexpected(Sen6xError::IoUnset);
     last_start_ms_ = now_ms;
+    started_ = true;
     const auto sent = send(kStopMeasurement);
     if (!sent && sent.error() == Sen6xError::WriteNack)
       io_.delay_ms(io_.context, kStopMeasurement.execution_ms);
@@ -1434,9 +1438,9 @@ private:
 
   [[nodiscard]] constexpr std::optional<Sen6xLayout>
   known_layout() const noexcept {
-    if (!variant_)
+    if (variant_ == kNoVariant)
       return std::nullopt;
-    return layout(*variant_);
+    return layout(variant_);
   }
 
   // SEN63C, SEN69C, or a sensor whose variant is not known.
@@ -1546,12 +1550,21 @@ private:
     return decode_text(*words);
   }
 
+  // Sen6xVariant has no 0, so 0 marks a variant that is not known.
+  static constexpr Sen6xVariant kNoVariant{};
+
   Sen6xIo io_;
-  std::optional<std::uint32_t> last_start_ms_;
-  // True after a successful identify() or assume_variant(). With no
-  // variant_ it means a family member of unknown variant.
+  // The last start attempt that reached the bus, meaningful only while
+  // started_ is true. This and variant_ are plain value-initialized fields
+  // rather than std::optional, because GCC 16 at -O3 with ASan reports
+  // -Wmaybe-uninitialized for the payload of an empty optional member read
+  // behind its has_value() check.
+  std::uint32_t last_start_ms_ = 0;
+  bool started_ = false;
+  // True after a successful identify() or assume_variant(). With variant_
+  // at kNoVariant it means a family member of unknown variant.
   bool identified_ = false;
-  std::optional<Sen6xVariant> variant_;
+  Sen6xVariant variant_ = kNoVariant;
   std::optional<Sen6xVersion> firmware_;
 };
 
