@@ -125,6 +125,16 @@ static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 600000) ==
               59473);
 static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 650000) ==
               50941);
+// From about 1065 hPa with par_p10 30, where (pressure >> 8) reaches 416,
+// the cube term of bme68x.c lines 891 to 893 (Bosch BME68x Sensor API at
+// commit 80ea120) overflows int32 and the API reads 2048 Pa low, 104518 Pa
+// at press_adc 326000. The checked 64-bit
+// math keeps the value, which matches a 64-bit transcription of the same
+// formula. At 330000 both agree.
+static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 330000) ==
+              105871);
+static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 326000) ==
+              106566);
 static_assert(*Bme68x::compensate_humidity_milli_percent(kCalibration, 2553,
                                                          25000) == 71729);
 static_assert(*Bme68x::compensate_humidity_milli_percent(kCalibration, 2553,
@@ -164,7 +174,8 @@ static_assert(!Bme68x::compensate_pressure_pa(kZeroP1, 130722, 400000));
 static_assert(*Bme68x::heater_resistance_code(kCalibration, 300, 25) == 111);
 // Targets above 400 °C are refused, where the Bosch Sensor API caps them.
 // Without the cap 800 °C gives code 239.
-static_assert(Bme68x::heater_resistance_code(kCalibration, 400, 25).has_value());
+static_assert(
+    Bme68x::heater_resistance_code(kCalibration, 400, 25).has_value());
 static_assert(!Bme68x::heater_resistance_code(kCalibration, 401, 25));
 static_assert(!Bme68x::heater_resistance_code(kCalibration, 800, 25));
 // A code past the 8-bit register is refused, not wrapped. These words give

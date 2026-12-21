@@ -277,14 +277,17 @@ All notable changes to this project are listed here. The format follows
   the datasheet operating range widened by 5 °C and 50 hPa, -45 to 90 °C
   and 250 to 1150 hPa, or 250 to 1300 hPa on the BMP3xx and BMP5xx, and set
   `out_of_range` when they drop one. A BME280 reported 187.55 °C, a BMP3xx
-  -1051 hPa and a BMP5xx -1310.72 hPa from raw 0x800000 before. The Bosch
-  Sensor APIs clamp instead, which hides the fault.
+  -1051 hPa and a BMP5xx -1310.72 hPa from raw 0x800000 before. Humidity
+  is still clamped to 0 to 100 %RH as before. The Bosch BME280 and BMP3
+  Sensor APIs clamp temperature and pressure instead, which hides the
+  fault, and the BME68x and BMP5 APIs do not check them.
 - `Bme68x::encode_forced()` refuses a heater target above 400 °C with
   `HeaterTargetTooHigh`, and `heater_resistance_code()` returns empty
   there. 800 °C wrote code 239 before. The Bosch Sensor API caps the target
   to 400 °C (bme68x.c lines 997 to 999).
-- `Bmp3xx::configure()` and `fastest_odr()` refuse a normal mode period
-  equal to the conversion time, as the Bosch Sensor API does.
+- `Bmp3xx::configure()` refuses a normal mode period equal to the
+  conversion time, as the Bosch Sensor API does, and `fastest_odr()` now
+  picks the next slower rate in that case.
 - The `bme68x.h` notes on the heater formula and on the skipped value now
   give the measured difference to the floating point formula and the
   conflict between the datasheet tables and text.

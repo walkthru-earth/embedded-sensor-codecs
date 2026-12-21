@@ -358,7 +358,9 @@ public:
 
   // Reads the status register first and refuses with NvmCopying while
   // im_update is set, because the trimming words are then being copied from
-  // the NVM (BMP280 4.3.3, BME280 5.4.4). Then reads 0x88 to 0xA1 and, on the
+  // the NVM (BMP280 4.3.3, BME280 5.4.4). The part copies them at power-on
+  // reset and before every conversion, so call this in sleep mode, before
+  // configure() starts a measurement. Then reads 0x88 to 0xA1 and, on the
   // BME280, 0xE1 to 0xE7. Read it once after start-up. The words never
   // change.
   [[nodiscard]] std::expected<Bme280Calibration, Bme280Error>

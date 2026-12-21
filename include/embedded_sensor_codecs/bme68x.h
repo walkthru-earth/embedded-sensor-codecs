@@ -183,8 +183,9 @@ bme68x_capabilities(Bme68xVariant variant) noexcept {
 // The osrs_t and osrs_p tables print "Skipped (output set to 0x8000)" (BME680
 // 5.3.2.2 and 5.3.2.3, BME688 5.3.3.2 and 5.3.3.3), while the IIR filter
 // text of both datasheets (BME680 3.3.4) and the filter register text (BME680
-// 5.3.2.4, BME688 5.3.3.4) give 0x80000. The 20-bit words take 0x80000, the value the BMx280 datasheets
-// give for the same 20-bit registers, so the tables are taken as a misprint.
+// 5.3.2.4, BME688 5.3.3.4) give 0x80000. The 20-bit words take 0x80000, the
+// value the BMx280 datasheets give for the same 20-bit registers, so the
+// tables are taken as a misprint.
 enum class Bme68xOversampling : std::uint8_t {
   Skipped = 0,
   X1 = 1,

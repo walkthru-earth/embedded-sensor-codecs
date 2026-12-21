@@ -35,13 +35,16 @@ struct BoschIo {
 // drops one. The key features list on the first page and the operating
 // conditions table of each datasheet give -40 to 85 °C for every part, 300 to
 // 1100 hPa for the BMP280, BME280, BME680 and BME688, and 300 to 1250 hPa
-// (30 to 125 kPa) for the BMP388, BMP390, BMP581 and BMP585. A reading outside them, a negative
-// pressure for example, comes from a corrupt calibration word, a garbage ADC
-// word or a failing part. The Bosch Sensor APIs clamp such a result to the
-// range instead (bme280.c lines 1253 and 1289 at commit c90d419, bmp3.c lines
-// 2451 and 2506 at commit db4cf8e), which returns a plausible number for a
-// fault, so this library refuses it. The margin keeps a part that reads a
-// little past its rated range, which the datasheets do not forbid.
+// (30 to 125 kPa) for the BMP388, BMP390, BMP581 and BMP585. A reading
+// outside them, a negative pressure for example, comes from a corrupt
+// calibration word, a garbage ADC word or a failing part. The Bosch BME280
+// and BMP3 Sensor APIs clamp such a result to the range instead (bme280.c
+// lines 1253 and 1289 at commit c90d419, bmp3.c lines 2451 and 2506 at commit
+// db4cf8e), which returns a plausible number for a fault, and the BME68x and
+// BMP5 APIs do not check it. This library refuses it. Humidity is not judged
+// by this rule and stays clamped to 0 to 100 %RH. The margin keeps a part
+// that reads a little past its rated range, which the datasheets do not
+// forbid.
 inline constexpr std::int32_t kBoschMinTemperatureCentiC = -4500;
 inline constexpr std::int32_t kBoschMaxTemperatureCentiC = 9000;
 // For the parts rated to 1100 hPa and to 1250 hPa.
