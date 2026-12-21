@@ -216,6 +216,22 @@ void continuous_measurement() {
   CHECK(sensor.read_measurement().error() == Scd30Error::Crc);
 }
 
+// Section 1.4.4 says the status is 1 when a measurement waits. Any other
+// word is not ready.
+void data_ready_only_one() {
+  FakeBus bus;
+  Scd30 sensor(bus.io());
+  for (const std::uint16_t word :
+       {std::uint16_t{0x0002}, std::uint16_t{0x0100}, std::uint16_t{0xFFFF}}) {
+    const std::array<std::uint8_t, 2> data{
+        static_cast<std::uint8_t>(word >> 8),
+        static_cast<std::uint8_t>(word & 0xFFu)};
+    bus.replies.push_back({data[0], data[1], codecs::sensirion_crc8(data)});
+    const auto ready = sensor.data_ready();
+    CHECK(ready && !*ready);
+  }
+}
+
 void settings() {
   FakeBus bus;
   Scd30 sensor(bus.io());
@@ -257,6 +273,7 @@ int main() {
   identify();
   identify_failures();
   continuous_measurement();
+  data_ready_only_one();
   settings();
   error_names();
   return 0;
