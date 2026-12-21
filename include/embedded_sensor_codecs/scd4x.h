@@ -604,8 +604,7 @@ private:
 
   [[nodiscard]] std::expected<void, Scd4xError>
   send_single_shot(Scd4xCommand command) noexcept {
-    if (!io_ready())
-      return std::unexpected(Scd4xError::IoUnset);
+    // NotSupported before IoUnset, the order Sen6x uses.
     if (!single_shot_listed())
       return std::unexpected(Scd4xError::NotSupported);
     return send(command);

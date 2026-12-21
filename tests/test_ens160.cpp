@@ -45,13 +45,15 @@ static_assert(*codecs::ens160_compensation(-40.0f, 0.0f) ==
               std::array<std::uint8_t, 4>{0x4A, 0x3A, 0x00, 0x00});
 static_assert(*codecs::ens160_compensation(85.0f, 100.0f) ==
               std::array<std::uint8_t, 4>{0x8A, 0x59, 0x00, 0xC8});
-// Both words round to the nearest step, not down. 37.3f %RH is 19097.6
-// steps, so 19098 (0x4A9A), and 25.005f C is 19081.92 steps, so 19082
-// (0x4A8A).
+// Both words round to the nearest step. The examples above already need
+// rounding up for temperature, since each has a fraction of .6 steps.
+// 37.3f %RH is 19097.6 steps, so 19098 (0x4A9A), which needs rounding up
+// for humidity. 0.01f C is 17482.24 steps, so 17482 (0x444A), which fails
+// a rounding that always goes up.
 static_assert(*codecs::ens160_compensation(25.0f, 37.3f) ==
               std::array<std::uint8_t, 4>{0x8A, 0x4A, 0x9A, 0x4A});
-static_assert(*codecs::ens160_compensation(25.005f, 50.0f) ==
-              std::array<std::uint8_t, 4>{0x8A, 0x4A, 0x00, 0x64});
+static_assert(*codecs::ens160_compensation(0.01f, 50.0f) ==
+              std::array<std::uint8_t, 4>{0x4A, 0x44, 0x00, 0x64});
 static_assert(codecs::ens160_compensation(-40.5f, 50.0f).error() ==
               Ens160Error::OutOfRange);
 static_assert(codecs::ens160_compensation(85.5f, 50.0f).error() ==

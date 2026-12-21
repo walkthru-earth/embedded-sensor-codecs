@@ -507,9 +507,18 @@ void single_shot_gated_by_variant() {
     CHECK(bus.writes.empty());
   }
   {
-    // A missing callback still reads as IoUnset.
+    // NotSupported comes before IoUnset, as in Sen6x. With no callbacks a
+    // driver without a single shot member gets NotSupported, and one with
+    // an SCD41 gets IoUnset.
     Scd4x sensor(Scd4xIo{});
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::NotSupported));
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd40).has_value());
+    CHECK(fails_with(sensor.measure_single_shot_rht_only(),
+                     Scd4xError::NotSupported));
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd41).has_value());
     CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::IoUnset));
+    CHECK(
+        fails_with(sensor.measure_single_shot_rht_only(), Scd4xError::IoUnset));
   }
 }
 
