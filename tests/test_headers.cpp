@@ -105,7 +105,12 @@ static_assert(codecs::Bmp3xx::measurement_time_us(codecs::Bmp3xxVariant::Bmp390,
 static_assert(codecs::classify_bosch(0x76, 0x60, 0x60, std::nullopt).error() ==
               codecs::BoschIdentifyError::Ambiguous);
 // The scan planner runs at compile time.
-static_assert(codecs::plan_scan(codecs::ScanBoard{})->step_count == 4);
+// Every address has a hazard, so an empty board probes nothing.
+static_assert(codecs::plan_scan(codecs::ScanBoard{})->step_count == 0);
+static_assert(
+    codecs::plan_scan(
+        codecs::ScanBoard{.absent = {codecs::ScanHazard::ByteRegisterPart}})
+        ->step_count == 3);
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};

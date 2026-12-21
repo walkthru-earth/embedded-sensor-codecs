@@ -444,6 +444,34 @@ consteval bool gates() {
 }
 static_assert(gates());
 
+// The settle time holds back updates that would lock. Thirty distinct
+// PMS5003T updates that agree with a reference, one a second from the wake
+// up to wake + 29 s, leave no evidence and no lock. Twenty more from wake +
+// 30 s lock Pms5003t.
+consteval bool settle_holds_back_lock() {
+  constexpr plantower::PmsReference agreeing{
+      .temperature_c = 25.0f, .relative_humidity_percent = 63.0f};
+  plantower::PmsDetector detector;
+  for (std::uint16_t pm = 1; pm <= 30; ++pm)
+    detector.observe(words(pm, 40, 251, 634, 0x0700),
+                     kWake + (pm - 1) * kSecond, kWake, agreeing);
+  const auto held = detector.evidence();
+  if (detector.variant() || held.state != PmsDetection::Unknown ||
+      held.distinct_updates != 0 || held.against_pmsx003 != 0 ||
+      held.against_pms5003t != 0 || held.against_pms5003s != 0 ||
+      held.reference_updates != 0 || held.reference_agreements != 0)
+    return false;
+  for (std::uint16_t pm = 31; pm < 31 + plantower::kLockMinimumUpdates; ++pm)
+    detector.observe(words(pm, 40, 251, 634, 0x0700),
+                     kWake + (pm - 1) * kSecond, kWake, agreeing);
+  const auto settled = detector.evidence();
+  return detector.variant() == PmsVariant::Pms5003t &&
+         settled.state == PmsDetection::Locked &&
+         settled.distinct_updates == plantower::kLockMinimumUpdates &&
+         settled.reference_agreements == plantower::kLockMinimumUpdates;
+}
+static_assert(settle_holds_back_lock());
+
 // A PMS5003T indoors. 25.1 C is above the >2.5 um count of 40, which no
 // six-bin sensor sends. It locks on the 20th update, not the 19th.
 consteval bool locks_pms5003t() {

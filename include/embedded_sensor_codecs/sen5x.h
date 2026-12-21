@@ -37,6 +37,15 @@
 // it does not have. A quantity a member does not measure is left empty by the
 // decode, whatever word the sensor sent for it.
 //
+// Firmware gating. The PM note says 0x0413 is "Available in: >0.7". The
+// datasheet gives no other command a firmware. The driver keeps the version
+// that firmware_version() or identify() read, and sends 0x0413 only when
+// that version is above 0.7. Without a stored version it returns
+// NotSupported with no bus traffic, as Sen6x does for its firmware gated
+// commands. A driver built with a member and never identified must call
+// firmware_version() first. Every identify() first forgets the stored
+// version, so a version read from another sensor never opens the gate.
+//
 // Unknown member. A product name of the published form "SEN5x" (6.1.14) that
 // is none of SEN50, SEN54 and SEN55 is a SEN5x of unknown member. identify()
 // reports the family with no variant and never maps the name to a member. An
@@ -67,12 +76,14 @@
 
 #include <array>
 #include <bit>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace embedded_sensor_codecs {
 
@@ -100,8 +111,9 @@ enum class [[nodiscard]] Sen5xError : std::uint8_t {
   // The product name read cleanly but is not of the SEN5x form, so this is
   // no SEN5x.
   UnknownProduct = 6,
-  // The member does not list this command, or the member is unknown and not
-  // every member lists it. Nothing was sent.
+  // The member does not list this command, the member is unknown and not
+  // every member lists it, or the command needs a firmware version above
+  // the stored one or none is stored. Nothing was sent.
   NotSupported = 7,
 };
 
@@ -157,12 +169,24 @@ inline constexpr Sen5xMembers kSen5xAllMembers = 0b1110;
 // SEN54 and SEN55, the members with RH, T and gas sensors.
 inline constexpr Sen5xMembers kSen5xGasMembers = 0b1100;
 
-// One command, its execution time in milliseconds and the members that list
-// it.
+// The firmware version word, 0xD100. Datasheet 6.1.16 names byte 0 the
+// firmware version and byte 1 reserved. The Sensirion driver reads byte 1 as
+// the minor version, so it is kept here under that name. Compares major
+// first, then minor.
+struct Sen5xVersion {
+  std::uint8_t major = 0;
+  std::uint8_t minor = 0;
+
+  constexpr auto operator<=>(const Sen5xVersion &) const = default;
+};
+
+// One command, its execution time in milliseconds, the members that list it
+// and the lowest firmware version that has it. {0, 0} means no gate.
 struct Sen5xCommand {
   std::uint16_t id = 0;
   std::uint16_t execution_ms = 0;
   Sen5xMembers members = kSen5xAllMembers;
+  Sen5xVersion min_firmware{};
 };
 
 // One member. `bit` is its bit in Sen5xMembers.
@@ -203,6 +227,32 @@ inline constexpr std::array<Sen5xDescriptor, 3> kSen5xDescriptors{{
                       .nox_index = true,
                       .rht_gas_only_mode = true}},
 }};
+
+namespace detail {
+// True when each descriptor's bit is 1 << its variant number, the rule
+// Sen5xMembers and sen5x_supports() rely on, when no variant appears twice
+// and when kSen5xAllMembers is exactly the union of the bits.
+template <std::size_t N>
+[[nodiscard]] constexpr bool
+sen5x_descriptors_consistent(const std::array<Sen5xDescriptor, N> &table,
+                             Sen5xMembers all_members) noexcept {
+  Sen5xMembers seen = 0;
+  for (std::size_t i = 0; i < N; ++i) {
+    const auto number = std::to_underlying(table[i].variant);
+    if (number < 1 || number > 7 || table[i].bit != (1u << number))
+      return false;
+    for (std::size_t j = 0; j < i; ++j)
+      if (table[j].variant == table[i].variant)
+        return false;
+    seen = static_cast<Sen5xMembers>(seen | table[i].bit);
+  }
+  return seen == all_members;
+}
+} // namespace detail
+
+static_assert(detail::sen5x_descriptors_consistent(kSen5xDescriptors,
+                                                   kSen5xAllMembers),
+              "sen5x_descriptor_table_inconsistent");
 
 // What every member has, for an unknown member.
 inline constexpr Sen5xCapabilities kSen5xFamilyCapabilities{
@@ -366,14 +416,6 @@ struct Sen5xText {
   }
 };
 
-// The firmware version word, 0xD100. Datasheet 6.1.16 names byte 0 the
-// firmware version and byte 1 reserved. The Sensirion driver reads byte 1 as
-// the minor version, so it is kept here under that name.
-struct Sen5xVersion {
-  std::uint8_t major = 0;
-  std::uint8_t minor = 0;
-};
-
 // What identify() learns. `variant` is empty for a SEN5x name no source
 // publishes, and `product_name` keeps the text for the log. It is an
 // optional, so its default is empty and never the value 0. Sen5xVariant has
@@ -447,11 +489,12 @@ public:
 
   // Datasheet table 12 for the ids and times. 6.1.5 asks for 20 ms between
   // Read Measured Values and the read header. The PM note gives 20 ms for
-  // 0x0413. The raw note gives no delay for 0x03D2. Waiting 20 ms there, as
-  // the Sensirion driver does, is a project heuristic. 0xD014, 0xD033 and
-  // 0xD304 wait the longer Sensirion driver times, also a project heuristic,
-  // see the top of this file. Only 0x0037 is limited to some members,
-  // figure 5 and the Sensirion driver.
+  // 0x0413, and "Available in: >0.7", which with byte 1 read as the minor
+  // version is 0.8 or later. The raw note gives no delay for 0x03D2.
+  // Waiting 20 ms there, as the Sensirion driver does, is a project
+  // heuristic. 0xD014, 0xD033 and 0xD304 wait the longer Sensirion driver
+  // times, also a project heuristic, see the top of this file. Only 0x0037
+  // is limited to some members, figure 5 and the Sensirion driver.
   static constexpr Sen5xCommand kStartMeasurement{
       .id = 0x0021, .execution_ms = 50, .members = kSen5xAllMembers};
   static constexpr Sen5xCommand kStartRhtGasOnlyMeasurement{
@@ -465,7 +508,10 @@ public:
   static constexpr Sen5xCommand kReadMeasuredRawValues{
       .id = 0x03D2, .execution_ms = 20, .members = kSen5xAllMembers};
   static constexpr Sen5xCommand kReadMeasuredPmValues{
-      .id = 0x0413, .execution_ms = 20, .members = kSen5xAllMembers};
+      .id = 0x0413,
+      .execution_ms = 20,
+      .members = kSen5xAllMembers,
+      .min_firmware = {.major = 0, .minor = 8}};
   static constexpr Sen5xCommand kStartFanCleaning{
       .id = 0x5607, .execution_ms = 20, .members = kSen5xAllMembers};
   static constexpr Sen5xCommand kReadAutoCleaningInterval{
@@ -566,9 +612,24 @@ public:
     return member_;
   }
 
-  // True when the driver would send `command` to this member.
+  // The version the last successful firmware_version() read, since the last
+  // identify(). Empty when none did.
+  [[nodiscard]] constexpr std::optional<Sen5xVersion>
+  firmware() const noexcept {
+    if (!firmware_known_)
+      return std::nullopt;
+    return firmware_;
+  }
+
+  // True when the driver would send `command`, which needs the member to
+  // list it and, for a firmware gated command, a stored version at or above
+  // its gate.
   [[nodiscard]] constexpr bool supports(Sen5xCommand command) const noexcept {
-    return sen5x_supports(command, member_);
+    if (!sen5x_supports(command, member_))
+      return false;
+    if (command.min_firmware == Sen5xVersion{})
+      return true;
+    return firmware_known_ && firmware_ >= command.min_firmware;
   }
 
   // Reads only, three transactions, no configuration touched. Product name
@@ -577,7 +638,8 @@ public:
   // clean name of the SEN5x form that no source publishes gives the family
   // with an empty variant. Any other clean name is UnknownProduct, and
   // nothing more is read. On success the driver gates commands for the
-  // member found.
+  // member found and the firmware version read. It first forgets the stored
+  // version, so a failed identify() leaves the firmware gate shut.
   //
   // The SPS30 shares address 0x69. Neither datasheet says how one reacts to
   // a command id only the other knows. 0xD014 is not in the SPS30 table 8,
@@ -592,6 +654,8 @@ public:
   // the datasheet says and does not say. Run identify() only on a bus where
   // nothing but a SEN5x or an SPS30 sits at 0x69.
   [[nodiscard]] std::expected<Sen5xIdentity, Sen5xError> identify() noexcept {
+    firmware_known_ = false;
+    firmware_ = {};
     const auto name = product_name();
     if (!name)
       return std::unexpected(name.error());
@@ -651,7 +715,8 @@ public:
   }
 
   // Mass and number concentrations and typical particle size, PM note.
-  // Firmware above 0.7.
+  // Firmware above 0.7. NotSupported until identify() or firmware_version()
+  // has stored a version of 0.8 or later.
   [[nodiscard]] std::expected<Sen5xPmValues, Sen5xError>
   read_pm_values() noexcept {
     const auto words = read_words<10>(kReadMeasuredPmValues);
@@ -707,14 +772,19 @@ public:
     return read_text(kReadSerialNumber);
   }
 
-  // The first word of the reply, datasheet 6.1.16, see Sen5xVersion.
+  // The first word of the reply, datasheet 6.1.16, see Sen5xVersion. Also
+  // stores the version for the firmware gate.
   [[nodiscard]] std::expected<Sen5xVersion, Sen5xError>
   firmware_version() noexcept {
     const auto words = read_words<1>(kReadFirmwareVersion);
     if (!words)
       return std::unexpected(words.error());
-    return Sen5xVersion{.major = static_cast<std::uint8_t>((*words)[0] >> 8),
-                        .minor = static_cast<std::uint8_t>((*words)[0])};
+    const auto word = (*words)[0];
+    const Sen5xVersion read{.major = static_cast<std::uint8_t>(word >> 8),
+                            .minor = static_cast<std::uint8_t>(word)};
+    firmware_ = read;
+    firmware_known_ = true;
+    return read;
   }
 
   // Datasheet 6.1.17 and 5.4.
@@ -938,6 +1008,10 @@ private:
 
   Sen5xIo io_;
   std::optional<Sen5xVariant> member_;
+  // The stored firmware version. Plain value-initialized fields, as in
+  // Sen6x.
+  bool firmware_known_ = false;
+  Sen5xVersion firmware_{};
 };
 
 } // namespace embedded_sensor_codecs

@@ -135,7 +135,7 @@ All notable changes to this project are listed here. The format follows
   that change a sensor's mode, and they stop its measurement.
   `run_scan(plan, io)` reports each part with its member, serial and
   firmware, and `Ambiguous` or `Conflict` instead of a guess. `ScanHazard`
-  has the values 1 to 9, from `I2cSwitch` to `UncheckedNeighbour`, and
+  has the values 1 to 10, from `I2cSwitch` to `ByteRegisterPart`, and
   `kScanTable` lists every address and family pair with its hazards.
 - `I2cScanIo::millis`, a monotonic millisecond clock. `run_scan()` needs it
   only for a plan with the SEN6x warm boot step, and keeps the time of that
@@ -198,6 +198,24 @@ All notable changes to this project are listed here. The format follows
 - The `idf_component.yml` description names every family now covered.
 - `examples/basic` compiles every public header, so the ESP-IDF build in CI
   checks each of them with the Xtensa toolchain.
+- `Sps30Error` gains `NotSupported` (7). Once `identify()` or `version()`
+  has stored the firmware version, `sleep()`, `wake_up()` and
+  `clear_device_status()` return it on firmware below 2.0 and
+  `read_device_status()` below 2.2, with no bus traffic (SPS30 datasheet
+  table 8). An SPS30 whose version is not stored sends every command as in
+  1.1.0. A failed `identify()` forgets the stored version. `Sps30Command`
+  gains `min_firmware`, and `firmware()` and `supports()` are new.
+- `Sen5x::read_pm_values()` (0x0413) returns `NotSupported` with no bus
+  traffic unless `identify()` or `firmware_version()` has stored a firmware
+  version above 0.7, as the "Read Mass and Number Concentrations" note
+  says. Callers that build a `Sen5x` with its member call
+  `firmware_version()` first. `Sen5xCommand` gains `min_firmware`, and
+  `firmware()` is new.
+- `ScanHazard::ByteRegisterPart` (10), an 8 bit register part such as the
+  NXP PCA9685, which any address from 0x40 to 0x7F may hold. Every row
+  whose helper writes a byte after the first one carries it, at 0x40, 0x41,
+  0x44, 0x45, 0x59, 0x5D, 0x61, 0x62, 0x69 and 0x6B. A board without such a
+  part lists it in `absent`. An empty `ScanBoard` now probes nothing.
 
 ### Fixed
 
@@ -219,6 +237,25 @@ All notable changes to this project are listed here. The format follows
   to the nearest step, and the 0x44 and 0x45 helpers when one family NACKs
   and the other fails another way. Each was shown to fail with its guard
   broken.
+- `sps30.h` sent sleep, wake-up, clear device status and read device status
+  to firmware that table 8 says lacks them, and `identify()` did not keep
+  the version it read.
+- `sen5x.h` sent 0x0413 to any firmware, and the build did not check that
+  each `kSen5xDescriptors` row has the bit of its own variant and that no
+  variant repeats. A `static_assert` checks both now.
+- `i2c_scan.h` probed 0x44 and 0x45 on an empty board, where a PCA9685
+  takes the SHT3x id command 0x36 0x82 as a write of 0x82 to LED12_ON_L,
+  and the GpioExpander, Mcp4725Dac, RegisterCodec and Imu rows named only
+  one part each. `ByteRegisterPart` covers the 8 bit register parts at
+  every address where a probe writes a data byte. It also covers the SCD30
+  probe at 0x61. A PCA9685 there does not acknowledge the 0xD1 pointer, a
+  reserved register, but another 8 bit register part may take it.
+- `i2c_scan.h` probed 0x47 with no hazard, though `bosch_identify.h` did not
+  survey other parts there. The row carries `UncheckedNeighbour` now.
+- `NOTICE` names every vendor whose datasheets the headers cite, as
+  `THIRD_PARTY_NOTICES.md` and `AGENTS.md` do.
+- `examples/basic/main/idf_component.yml` gives `version: "*"` next to
+  `override_path`, as the Espressif led_strip example does.
 
 ## [1.1.0] - 2026-12-18
 

@@ -198,12 +198,36 @@ enum class ScanHazard : std::uint8_t {
   //  - A ROHM BH1750 light sensor, or a PCF8574 or MCP23017 GPIO expander,
   //    at 0x23 (ltr553.h). The LTR553 probe writes the pointer byte 0x86.
   //  - A TE MS5611 at 0x76 or 0x77 (bosch_identify.h).
+  //  - Any other part at 0x47, which bosch_identify.h did not survey.
   // A part nobody named is not here at all. A board with one reserves its
   // address, see the top of this file.
   UncheckedNeighbour = 9,
+  // A part with 8 bit registers at an address where a probe writes a byte
+  // after the first one. Such a part keeps the first byte as its register
+  // pointer and writes the next byte to that register. The part checked is
+  // the NXP PCA9685 PWM LED controller (product data sheet Rev. 4, 16 April
+  // 2015). Its address is 1 A5 A4 A3 A2 A1 A0, so any of 0x40 to 0x7F
+  // (7.1.1, figure 4), and the first byte after the address goes to its
+  // Control register as the pointer (7.2). By table 4 the SHT3x, SGP4x and
+  // SCD4x id command 0x36 0x82 writes 0x82 to LED12_ON_L, the SCD4x 0x20
+  // 0x2F writes LED6_OFF_L, the SHT2x 0xFC 0xC9 and 0xFA 0x0F write
+  // ALL_LED_OFF_L and ALL_LED_ON_L, which drive every output, the SCD4x
+  // warm boot writes LED12_ON_L and LED14_ON_H, and the SEN6x warm boot
+  // stop 0x01 0x04 writes MODE2. Table 4 marks registers 70 to 249 reserved
+  // and says they are not acknowledged, so the 0xD0 and 0xD1 commands at
+  // 0x5D, 0x61, 0x69 and 0x6B should stop there. Another 8 bit register
+  // part may take any pointer, so every row whose probe writes a byte after
+  // the pointer carries this hazard. The SHT4x rows at 0x44 and 0x45 carry
+  // it because they share the ShtPair helper with the SHT3x. A probe that
+  // writes only a register pointer and then reads, as the LTR553, Bosch and
+  // ENS160 reads and the one byte SHT4x command at 0x46 do, changes no
+  // register on such a part (7.2), so those rows do not carry it. A part
+  // with 16 bit registers, such as an INA219, needs a longer write to change
+  // a register (climate_identify.h) and is not in this class.
+  ByteRegisterPart = 10,
 };
 
-inline constexpr std::uint8_t kScanHazardCount = 9;
+inline constexpr std::uint8_t kScanHazardCount = 10;
 
 [[nodiscard]] constexpr std::string_view
 scan_hazard_name(ScanHazard hazard) noexcept {
@@ -226,6 +250,8 @@ scan_hazard_name(ScanHazard hazard) noexcept {
     return "gpio-expander";
   case ScanHazard::UncheckedNeighbour:
     return "unchecked-neighbour";
+  case ScanHazard::ByteRegisterPart:
+    return "byte-register-part";
   }
   return "unknown";
 }
@@ -738,44 +764,44 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .family = ScanFamily::Sht2x,
      .solo = ScanProbe::Sht2x,
      .group = ScanProbe::Climate0x40,
-     .hazards = {ScanHazard::RegisterCodec},
+     .hazards = {ScanHazard::RegisterCodec, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x40,
      .family = ScanFamily::Hdc1080,
      .solo = ScanProbe::Hdc1080,
      .group = ScanProbe::Climate0x40,
-     .hazards = {ScanHazard::RegisterCodec},
+     .hazards = {ScanHazard::RegisterCodec, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     // A Si7013 with AD0 high, sht2x.h.
     {.address = 0x41,
      .family = ScanFamily::Sht2x,
      .solo = ScanProbe::Sht2x,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::RegisterCodec},
+     .hazards = {ScanHazard::RegisterCodec, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x44,
      .family = ScanFamily::Sht3x,
      .solo = ScanProbe::Sht3x,
      .group = ScanProbe::ShtPair,
-     .hazards = {},
+     .hazards = {ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x44,
      .family = ScanFamily::Sht4x,
      .solo = ScanProbe::Sht4x,
      .group = ScanProbe::ShtPair,
-     .hazards = {},
+     .hazards = {ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x45,
      .family = ScanFamily::Sht3x,
      .solo = ScanProbe::Sht3x,
      .group = ScanProbe::ShtPair,
-     .hazards = {},
+     .hazards = {ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x45,
      .family = ScanFamily::Sht4x,
      .solo = ScanProbe::Sht4x,
      .group = ScanProbe::ShtPair,
-     .hazards = {},
+     .hazards = {ScanHazard::ByteRegisterPart},
      .identifiable = true},
     // At 0x46 each probe disturbs the other family, so each one runs only
     // when the board rules the other out. No group helper exists.
@@ -797,7 +823,7 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .family = ScanFamily::Bmp5xx,
      .solo = ScanProbe::Bosch,
      .group = ScanProbe::None,
-     .hazards = {},
+     .hazards = {ScanHazard::UncheckedNeighbour},
      .identifiable = true},
     // An ADXL345 at 0x53 is no hazard. Its DEVID at 0x00 reads 0xE5, so the
     // probe stops before its forbidden register 0x01 (ens160.h).
@@ -819,44 +845,45 @@ inline constexpr auto kScanTable = scan_checked_table(std::array<ScanRow, 28>{{
      .family = ScanFamily::Sgp4x,
      .solo = ScanProbe::Sgp4x,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::GpioExpander},
+     .hazards = {ScanHazard::GpioExpander, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x5D,
      .family = ScanFamily::Sfa30,
      .solo = ScanProbe::Sfa30,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::StLpsBarometer, ScanHazard::UncheckedNeighbour},
+     .hazards = {ScanHazard::StLpsBarometer, ScanHazard::UncheckedNeighbour,
+                 ScanHazard::ByteRegisterPart},
      .identifiable = true},
     // An MCP4725 ignores the SCD30 command byte 0xD1, scd30.h.
     {.address = 0x61,
      .family = ScanFamily::Scd30,
      .solo = ScanProbe::Scd30,
      .group = ScanProbe::None,
-     .hazards = {},
+     .hazards = {ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x62,
      .family = ScanFamily::Scd4x,
      .solo = ScanProbe::Scd4x,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::Mcp4725Dac},
+     .hazards = {ScanHazard::Mcp4725Dac, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x69,
      .family = ScanFamily::Sen5x,
      .solo = ScanProbe::Sen5x,
      .group = ScanProbe::Sensirion0x69,
-     .hazards = {ScanHazard::Imu},
+     .hazards = {ScanHazard::Imu, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x69,
      .family = ScanFamily::Sps30,
      .solo = ScanProbe::Sps30,
      .group = ScanProbe::Sensirion0x69,
-     .hazards = {ScanHazard::Imu},
+     .hazards = {ScanHazard::Imu, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     {.address = 0x6B,
      .family = ScanFamily::Sen6x,
      .solo = ScanProbe::Sen6x,
      .group = ScanProbe::None,
-     .hazards = {ScanHazard::Imu},
+     .hazards = {ScanHazard::Imu, ScanHazard::ByteRegisterPart},
      .identifiable = true},
     // identify_bosch() tells the three families apart from 0xD0 and 0x00.
     // The TE MS5611 at 0x76 and 0x77 was not surveyed (bosch_identify.h).

@@ -120,6 +120,7 @@ scale factors and timings. Facts are not copied code.
 | Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
 | Sensirion SEN5x | SEN5x datasheet, version 2 (D1), March 2022. Application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals". Neither page shows a date. The SEN55 product page lists them as 11/2022 and 03/2023, and their PDF metadata says 2022-02-23 and 2023-06-28. The raw note file name says v2 D1. Comments of `sen5x_i2c.h` and `sen5x_i2c.c` in github.com/Sensirion/embedded-i2c-sen5x at commit 890335056283b0efb51c921fc06a0c1626a19953 (2025-11-05), read for facts only |
 | Bosch BMI270 | BMI270 datasheet, revision 1.6, March 2026 (BST-BMI270-DS000-08), cited only for its 0x69 address and register write format |
+| QST QMI8658A | QMI8658A datasheet, document 13-52-25, Rev A, 20 June 2022, as published by Waveshare, https://files.waveshare.com/wiki/common/QMI8658A_Datasheet_Rev_A.pdf, cited only for its 0x6B address (section 1.6, table 3) and its register map (table 19) in the 0x6B note of `sen6x.h` |
 | Sensirion SGP40 | SGP40 datasheet, version 1.2, February 2022 |
 | Sensirion SGP41 | SGP41 datasheet, version 1.0, December 2021 |
 | Sensirion SFA30 | SFA30 datasheet, version 1.3 (D1), January 2025, and SFA30 I2C interface description, version 1.0 (D1), July 2022 |
@@ -135,6 +136,7 @@ scale factors and timings. Facts are not copied code.
 | Winsen MH-Z19B | MH-Z19B User's Manual, version 1.2, valid from 2017-03-22, and version 1.0 for the older 0x99 layout |
 | Winsen MH-Z19C | MH-Z19C User's Manual, version 1.2, issue 2021-05-14 |
 | Microchip MCP4725 | Datasheet DS22039D, 2009, read only to say what the SCD4x and SCD30 identify writes do to it at a shared address |
+| NXP PCA9685 | Product data sheet, Rev. 4, 16 April 2015, https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf, sections 7.1.1 and 7.2 and table 4, read only to say what the scan probes write to an 8 bit register part (`ScanHazard::ByteRegisterPart` in `i2c_scan.h`) |
 | Sensirion SHT4x | SHT4x datasheet, version 7.3, June 2026, also for what the BMP5xx id reads do to an SHT4x at 0x46. The serial number wait in `sht4x_serial_number()` of github.com/Sensirion/embedded-i2c-sht4x `sht4x_i2c.c` line 436 at commit 1b6d7148a704618ff5fdedf3b13247f5cdc3f5e5 and `Adafruit_SHT4x::readSerial()` of github.com/adafruit/Adafruit_SHT4X `Adafruit_SHT4x.cpp` line 99 at commit 76a06edfa280a699da1c2f311bdeccb0bd5cee92, read for that number only |
 | Sensirion SHT3x-DIS | SHT3x-DIS datasheet, version 7, December 2022, and SHT3x Electronic Identification Code application note, version 3, January 2023 |
 | Sensirion SHT20, SHT21, SHT25 | SHT20, SHT21 and SHT25 datasheets, version 5, October 2022, SHT2x CRC Calculation note, and SHT2x Electronic Identification Code note, version 1.1, October 2009 |

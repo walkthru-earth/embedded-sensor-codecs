@@ -71,6 +71,14 @@ constexpr codecs::ScanHazardSet kAllHazards{
     ScanHazard::Sht4xAt0x46,    ScanHazard::Bmp5xxAt0x46,
     ScanHazard::Imu,            ScanHazard::RegisterCodec,
     ScanHazard::Mcp4725Dac,     ScanHazard::GpioExpander,
+    ScanHazard::UncheckedNeighbour, ScanHazard::ByteRegisterPart};
+
+// Every hazard but the 8 bit register part.
+constexpr codecs::ScanHazardSet kAllButByteRegister{
+    ScanHazard::I2cSwitch,      ScanHazard::StLpsBarometer,
+    ScanHazard::Sht4xAt0x46,    ScanHazard::Bmp5xxAt0x46,
+    ScanHazard::Imu,            ScanHazard::RegisterCodec,
+    ScanHazard::Mcp4725Dac,     ScanHazard::GpioExpander,
     ScanHazard::UncheckedNeighbour};
 
 // The table itself.
@@ -78,6 +86,38 @@ static_assert(codecs::kScanRowCount == 28);
 static_assert(codecs::kScanAddressCount == 19);
 static_assert(codecs::scan_family_name(ScanFamily::Bmp3xx) == "bmp3xx");
 static_assert(codecs::scan_hazard_name(ScanHazard::Imu) == "imu");
+static_assert(codecs::scan_hazard_name(ScanHazard::ByteRegisterPart) ==
+              "byte-register-part");
+// A helper writes a byte after the first one, which an 8 bit register part
+// such as the PCA9685 stores in the register the first byte points at.
+constexpr bool writes_data(ScanProbe probe) {
+  switch (probe) {
+  case ScanProbe::Climate0x40:
+  case ScanProbe::Sht2x:
+  case ScanProbe::ShtPair:
+  case ScanProbe::Sht3x:
+  case ScanProbe::Sgp4x:
+  case ScanProbe::Sfa30:
+  case ScanProbe::Scd30:
+  case ScanProbe::Scd4x:
+  case ScanProbe::Sensirion0x69:
+  case ScanProbe::Sen5x:
+  case ScanProbe::Sps30:
+  case ScanProbe::Sen6x:
+    return true;
+  default:
+    return false;
+  }
+}
+// Every row whose helper writes a data byte carries ByteRegisterPart, and
+// no other row does.
+static_assert([] {
+  for (const auto &row : codecs::kScanTable)
+    if (row.hazards.has(ScanHazard::ByteRegisterPart) !=
+        (writes_data(row.solo) || writes_data(row.group)))
+      return false;
+  return true;
+}());
 static_assert(codecs::scan_probe_action(ScanProbe::Aht2xStatus) ==
               codecs::ScanBusAction::PlainRead);
 static_assert(codecs::scan_probe_action(ScanProbe::Bosch) ==
@@ -98,17 +138,23 @@ static_assert(!codecs::scan_variant_valid(ScanFamily::Sen6x, 7));
 static_assert(!codecs::scan_variant_valid(ScanFamily::Max17048, 1));
 static_assert(!codecs::scan_variant_valid(ScanFamily::Sgp4x, 0));
 
-// The default board. Every hazard is assumed present, so only the
-// addresses with no known hazard are probed.
+// The default board. Every hazard is assumed present, and every address
+// has one, so nothing is probed.
 constexpr auto kDefault = codecs::plan_scan(ScanBoard{});
 static_assert(kDefault.has_value());
-static_assert(kDefault->step_count == 4);
-static_assert(step_is(*kDefault, 0, 0x44, ScanProbe::ShtPair));
-static_assert(step_is(*kDefault, 1, 0x45, ScanProbe::ShtPair));
-static_assert(step_is(*kDefault, 2, 0x47, ScanProbe::Bosch));
-static_assert(step_is(*kDefault, 3, 0x61, ScanProbe::Scd30));
-static_assert(kDefault->skip_count == 22);
+static_assert(kDefault->step_count == 0);
+static_assert(kDefault->skip_count == 28);
 static_assert(accounts_for_every_row(*kDefault));
+static_assert(skipped_for(*kDefault, 0x44, ScanFamily::Sht3x,
+                          ScanHazard::ByteRegisterPart));
+static_assert(skipped_for(*kDefault, 0x44, ScanFamily::Sht4x,
+                          ScanHazard::ByteRegisterPart));
+static_assert(skipped_for(*kDefault, 0x45, ScanFamily::Sht3x,
+                          ScanHazard::ByteRegisterPart));
+static_assert(skipped_for(*kDefault, 0x47, ScanFamily::Bmp5xx,
+                          ScanHazard::UncheckedNeighbour));
+static_assert(skipped_for(*kDefault, 0x61, ScanFamily::Scd30,
+                          ScanHazard::ByteRegisterPart));
 static_assert(skipped_for(*kDefault, 0x23, ScanFamily::Ltr553,
                           ScanHazard::UncheckedNeighbour));
 static_assert(skipped(*kDefault, 0x36, ScanFamily::Max17048,
@@ -138,28 +184,30 @@ static_assert(skipped_for(*kDefault, 0x77, ScanFamily::Bme68x,
 
 // The worked example of the README. A MAX17048 at 0x36 and an OV5640
 // camera at 0x3C belong to the board, an SPS30 sits at 0x69 and a SEN63C
-// at 0x6B. The board has no IMU on this bus.
+// at 0x6B. The board has no IMU and no 8 bit register part on this bus.
 constexpr std::array<std::uint8_t, 2> kExampleReserved{0x36, 0x3C};
 constexpr std::array<codecs::ScanPreference, 1> kExamplePreferences{
     {{.address = 0x69, .first = ScanFamily::Sps30}}};
 constexpr ScanBoard kExampleBoard{.reserved = kExampleReserved,
-                                  .absent = {ScanHazard::Imu},
+                                  .absent = {ScanHazard::Imu,
+                                             ScanHazard::ByteRegisterPart},
                                   .excluded = {},
                                   .declared = {},
                                   .preferences = kExamplePreferences,
                                   .warm_boot = {}};
 constexpr auto kExample = codecs::plan_scan(kExampleBoard);
 static_assert(kExample.has_value());
-static_assert(kExample->step_count == 6);
+static_assert(kExample->step_count == 5);
 static_assert(step_is(*kExample, 0, 0x44, ScanProbe::ShtPair));
 static_assert(step_is(*kExample, 1, 0x45, ScanProbe::ShtPair));
-static_assert(step_is(*kExample, 2, 0x47, ScanProbe::Bosch));
-static_assert(step_is(*kExample, 3, 0x61, ScanProbe::Scd30));
-static_assert(step_is(*kExample, 4, 0x69, ScanProbe::Sensirion0x69));
-static_assert(step_is(*kExample, 5, 0x6B, ScanProbe::Sen6x));
-static_assert(kExample->steps[4].families ==
+static_assert(step_is(*kExample, 2, 0x61, ScanProbe::Scd30));
+static_assert(step_is(*kExample, 3, 0x69, ScanProbe::Sensirion0x69));
+static_assert(step_is(*kExample, 4, 0x6B, ScanProbe::Sen6x));
+static_assert(kExample->steps[3].families ==
               codecs::ScanFamilySet{ScanFamily::Sen5x, ScanFamily::Sps30});
-static_assert(kExample->steps[4].first == ScanFamily::Sps30);
+static_assert(kExample->steps[3].first == ScanFamily::Sps30);
+static_assert(skipped_for(*kExample, 0x47, ScanFamily::Bmp5xx,
+                          ScanHazard::UncheckedNeighbour));
 static_assert(skipped(*kExample, 0x36, ScanFamily::Max17048,
                       ScanSkipReason::Reserved));
 static_assert(accounts_for_every_row(*kExample));
@@ -170,11 +218,11 @@ constexpr std::array<ScanDeclared, 1> kExampleSps30{
     {{.address = 0x69, .family = ScanFamily::Sps30, .variant = 0}}};
 constexpr auto kExampleDeclared = codecs::plan_scan(
     ScanBoard{.reserved = kExampleReserved,
-              .absent = {ScanHazard::Imu},
+              .absent = {ScanHazard::Imu, ScanHazard::ByteRegisterPart},
               .excluded = {},
               .declared = kExampleSps30});
 static_assert(kExampleDeclared.has_value());
-static_assert(step_is(*kExampleDeclared, 4, 0x69, ScanProbe::Sps30));
+static_assert(step_is(*kExampleDeclared, 3, 0x69, ScanProbe::Sps30));
 static_assert(skipped(*kExampleDeclared, 0x69, ScanFamily::Sen5x,
                       ScanSkipReason::Declared));
 
@@ -204,7 +252,8 @@ static_assert(step_is(*kOpen, 17, 0x77, ScanProbe::Bosch));
 // address is skipped too. Its probe would reach the excluded part.
 constexpr auto kExcluded = codecs::plan_scan(
     ScanBoard{.reserved = {},
-              .absent = {ScanHazard::Imu, ScanHazard::RegisterCodec},
+              .absent = {ScanHazard::Imu, ScanHazard::RegisterCodec,
+                         ScanHazard::ByteRegisterPart},
               .excluded = {ScanFamily::Sps30, ScanFamily::Hdc1080}});
 static_assert(kExcluded.has_value());
 static_assert(skipped(*kExcluded, 0x69, ScanFamily::Sps30,
@@ -229,7 +278,7 @@ constexpr auto kSen5xOnly = codecs::plan_scan(
 static_assert(kSen5xOnly.has_value());
 static_assert(skipped(*kSen5xOnly, 0x69, ScanFamily::Sps30,
                       ScanSkipReason::Declared));
-static_assert(step_is(*kSen5xOnly, 4, 0x69, ScanProbe::Sen5x));
+static_assert(step_is(*kSen5xOnly, 0, 0x69, ScanProbe::Sen5x));
 static_assert(accounts_for_every_row(*kSen5xOnly));
 
 // A declared part settles its address, even where a hazard was not ruled
@@ -249,17 +298,19 @@ static_assert(kWithDeclared->steps[0].action ==
               codecs::ScanBusAction::RegisterRead);
 static_assert(step_is(*kWithDeclared, 1, 0x38, ScanProbe::Aht2xStatus));
 static_assert(kWithDeclared->steps[1].declared_variant == 2);
-static_assert(step_is(*kWithDeclared, 5, 0x59, ScanProbe::Sgp4x));
-static_assert(step_is(*kWithDeclared, 7, 0x69, ScanProbe::Sps30));
-static_assert(kWithDeclared->steps[7].declared == ScanFamily::Sps30);
+static_assert(kWithDeclared->step_count == 4);
+static_assert(step_is(*kWithDeclared, 2, 0x59, ScanProbe::Sgp4x));
+static_assert(step_is(*kWithDeclared, 3, 0x69, ScanProbe::Sps30));
+static_assert(kWithDeclared->steps[3].declared == ScanFamily::Sps30);
 static_assert(skipped(*kWithDeclared, 0x69, ScanFamily::Sen5x,
                       ScanSkipReason::Declared));
 static_assert(accounts_for_every_row(*kWithDeclared));
 
 // Reserved wins over every other reason.
 constexpr std::array<std::uint8_t, 1> kReserve0x44{0x44};
-constexpr auto kReserved =
-    codecs::plan_scan(ScanBoard{.reserved = kReserve0x44});
+constexpr auto kReserved = codecs::plan_scan(
+    ScanBoard{.reserved = kReserve0x44,
+              .absent = {ScanHazard::ByteRegisterPart}});
 static_assert(kReserved.has_value());
 static_assert(skipped(*kReserved, 0x44, ScanFamily::Sht3x,
                       ScanSkipReason::Reserved));
@@ -271,33 +322,40 @@ static_assert(step_is(*kReserved, 0, 0x45, ScanProbe::ShtPair));
 constexpr std::array<codecs::ScanPreference, 1> kSps30First{
     {{.address = 0x69, .first = ScanFamily::Sps30}}};
 constexpr auto kPreferred = codecs::plan_scan(
-    ScanBoard{.reserved = {}, .absent = {ScanHazard::Imu}, .excluded = {},
-              .declared = {}, .preferences = kSps30First});
+    ScanBoard{.reserved = {},
+              .absent = {ScanHazard::Imu, ScanHazard::ByteRegisterPart},
+              .excluded = {},
+              .declared = {},
+              .preferences = kSps30First});
 static_assert(kPreferred.has_value());
-static_assert(kPreferred->steps[4].first == ScanFamily::Sps30);
+static_assert(step_is(*kPreferred, 3, 0x69, ScanProbe::Sensirion0x69));
+static_assert(kPreferred->steps[3].first == ScanFamily::Sps30);
 
 // Warm-boot prepares are opt-in and land on the step of their family.
 constexpr auto kWarm = codecs::plan_scan(
     ScanBoard{.reserved = {},
-              .absent = {ScanHazard::Mcp4725Dac, ScanHazard::Imu},
+              .absent = {ScanHazard::Mcp4725Dac, ScanHazard::Imu,
+                         ScanHazard::ByteRegisterPart},
               .excluded = {},
               .declared = {},
               .preferences = {},
               .warm_boot = {.scd4x = true, .scd4x_wake_up = false,
                             .sen6x = true}});
 static_assert(kWarm.has_value());
-static_assert(step_is(*kWarm, 4, 0x62, ScanProbe::Scd4x));
-static_assert(kWarm->steps[4].prepare && !kWarm->steps[4].prepare_wake_up);
-static_assert(step_is(*kWarm, 6, 0x6B, ScanProbe::Sen6x));
-static_assert(kWarm->steps[6].prepare);
-static_assert(!kWarm->steps[5].prepare);
-static_assert(!kExample->steps[5].prepare);
+static_assert(step_is(*kWarm, 3, 0x62, ScanProbe::Scd4x));
+static_assert(kWarm->steps[3].prepare && !kWarm->steps[3].prepare_wake_up);
+static_assert(step_is(*kWarm, 5, 0x6B, ScanProbe::Sen6x));
+static_assert(kWarm->steps[5].prepare);
+static_assert(!kWarm->steps[4].prepare);
+static_assert(!kExample->steps[4].prepare);
 
-// Declaring a hazard absent enables exactly the probes it blocked.
-constexpr bool enables(ScanHazard hazard, std::uint8_t address,
-                       ScanFamily family) {
-  const auto plan = codecs::plan_scan(
-      ScanBoard{.reserved = {}, .absent = {hazard}});
+// Declaring a hazard absent enables exactly the probes it blocked. Most
+// rows also carry ByteRegisterPart, so `enables` rules that out too, and
+// `runs` takes the whole set.
+constexpr bool runs(codecs::ScanHazardSet absent, std::uint8_t address,
+                    ScanFamily family) {
+  const auto plan =
+      codecs::plan_scan(ScanBoard{.reserved = {}, .absent = absent});
   if (!plan)
     return false;
   for (const auto &step : plan->step_list())
@@ -305,6 +363,26 @@ constexpr bool enables(ScanHazard hazard, std::uint8_t address,
       return true;
   return false;
 }
+constexpr bool enables(ScanHazard hazard, std::uint8_t address,
+                       ScanFamily family) {
+  return runs({hazard, ScanHazard::ByteRegisterPart}, address, family);
+}
+// ByteRegisterPart alone opens the SHT pair and the SCD30, and the other
+// rows need their own hazard ruled out as well.
+static_assert(runs({ScanHazard::ByteRegisterPart}, 0x44, ScanFamily::Sht3x));
+static_assert(runs({ScanHazard::ByteRegisterPart}, 0x45, ScanFamily::Sht4x));
+static_assert(runs({ScanHazard::ByteRegisterPart}, 0x61, ScanFamily::Scd30));
+static_assert(!runs({}, 0x44, ScanFamily::Sht3x));
+static_assert(!runs(kAllButByteRegister, 0x44, ScanFamily::Sht3x));
+static_assert(!runs(kAllButByteRegister, 0x61, ScanFamily::Scd30));
+static_assert(!runs({ScanHazard::GpioExpander}, 0x59, ScanFamily::Sgp4x));
+static_assert(!runs({ScanHazard::Mcp4725Dac}, 0x62, ScanFamily::Scd4x));
+static_assert(!runs({ScanHazard::RegisterCodec}, 0x40, ScanFamily::Sht2x));
+static_assert(!runs({ScanHazard::Imu}, 0x6B, ScanFamily::Sen6x));
+// The register reads need no ByteRegisterPart promise.
+static_assert(runs({ScanHazard::UncheckedNeighbour}, 0x47, ScanFamily::Bmp5xx));
+static_assert(runs({ScanHazard::UncheckedNeighbour}, 0x52, ScanFamily::Ens160));
+static_assert(!runs({ScanHazard::ByteRegisterPart}, 0x47, ScanFamily::Bmp5xx));
 static_assert(enables(ScanHazard::Sht4xAt0x46, 0x46, ScanFamily::Bmp5xx));
 static_assert(enables(ScanHazard::Bmp5xxAt0x46, 0x46, ScanFamily::Sht4x));
 static_assert(enables(ScanHazard::Imu, 0x69, ScanFamily::Sps30));
@@ -315,6 +393,8 @@ static_assert(enables(ScanHazard::Mcp4725Dac, 0x62, ScanFamily::Scd4x));
 static_assert(enables(ScanHazard::GpioExpander, 0x59, ScanFamily::Sgp4x));
 static_assert(enables(ScanHazard::UncheckedNeighbour, 0x52, ScanFamily::Ens160));
 static_assert(enables(ScanHazard::UncheckedNeighbour, 0x23, ScanFamily::Ltr553));
+static_assert(
+    enables(ScanHazard::UncheckedNeighbour, 0x47, ScanFamily::Bmp5xx));
 // The SFA30 needs both of its hazards ruled out, and so do the Bosch
 // families at 0x76 and 0x77.
 static_assert(!enables(ScanHazard::StLpsBarometer, 0x5D, ScanFamily::Sfa30));
@@ -687,6 +767,41 @@ struct OpcodeModel : Model {
   }
 };
 
+// An NXP PCA9685 PWM LED controller (product data sheet Rev. 4). The first
+// byte of a write is the register pointer and each further byte writes a
+// register (7.2). Table 4 maps 0x00 to 0x45 and 0xFA to 0xFF and says the
+// reserved registers in between are not acknowledged, so a write that
+// points there is NACKed. Any register write is a violation, since each
+// one changes a mode or an output. Auto increment is off at power up
+// (MODE1 bit 5), so only the first data byte lands, and the model records
+// it in `last_write`.
+struct Pca9685Model : Model {
+  std::array<std::uint8_t, 256> regs{};
+  std::optional<std::pair<std::uint8_t, std::uint8_t>> last_write;
+  std::uint8_t pointer = 0;
+  static constexpr bool reserved(std::uint8_t reg) {
+    return reg > 0x45 && reg < 0xFA;
+  }
+  bool write(std::span<const std::uint8_t> data) override {
+    if (data.empty())
+      return true;
+    if (reserved(data[0]))
+      return false;
+    pointer = data[0];
+    if (data.size() > 1) {
+      violated = true;
+      regs[pointer] = data[1];
+      last_write = std::pair{pointer, data[1]};
+    }
+    return true;
+  }
+  bool read(std::span<std::uint8_t> data) override {
+    for (auto &byte : data)
+      byte = regs[pointer];
+    return true;
+  }
+};
+
 // A part that holds its I2C interface off, a sleeping SPS30. Every
 // transaction NACKs.
 struct AsleepModel : Model {
@@ -823,6 +938,10 @@ void default_rules_touch_no_hazard() {
   DacModel mcp4725;
   RegisterModel eeprom;
   OpcodeModel bh1750;
+  Pca9685Model pca44;
+  Pca9685Model pca45;
+  Pca9685Model pca61;
+  OpcodeModel unsurveyed47;
 
   Bus bus;
   bus.place(0x76, tca76);
@@ -838,22 +957,28 @@ void default_rules_touch_no_hazard() {
   bus.place(0x62, mcp4725);
   bus.place(0x52, eeprom);
   bus.place(0x23, bh1750);
+  bus.place(0x44, pca44);
+  bus.place(0x45, pca45);
+  bus.place(0x61, pca61);
+  bus.place(0x47, unsurveyed47);
 
   for (const bool with_probe : {false, true}) {
     bus.touched.clear();
     const auto report = run(*kDefault, bus, with_probe);
-    CHECK(bus.touched_only({0x44, 0x45, 0x47, 0x61}));
+    CHECK(bus.touched.empty());
     CHECK(report.found_count == 0);
-    CHECK(report.step_count == 4);
-    for (const auto &step : report.step_list())
-      CHECK(step.outcome == ScanOutcome::NoAnswer);
+    CHECK(report.step_count == 0);
   }
   for (const Model *model :
        std::initializer_list<const Model *>{
            &tca76, &tca77, &lps, &adxl345, &waiting, &qmi8658a,
            &bmi270_0x68, &bmi270_0x69, &es7210, &aw9523b, &mcp4725, &eeprom,
-           &bh1750})
+           &bh1750, &pca44, &pca45, &pca61, &unsurveyed47})
     CHECK(!model->violated);
+  bus.models.erase(0x44);
+  bus.models.erase(0x45);
+  bus.models.erase(0x61);
+  bus.models.erase(0x47);
 
   // The worked example board on the same bus. Its IMU promise is false
   // here, so the 0x6B and 0x69 probes reach the IMUs and harm them. This
@@ -892,8 +1017,8 @@ void each_hazard_is_real() {
     Bus bus;
     bus.place(0x5D, lps);
     const auto plan = codecs::plan_scan(ScanBoard{
-        .absent = {ScanHazard::StLpsBarometer,
-                   ScanHazard::UncheckedNeighbour}});
+        .absent = {ScanHazard::StLpsBarometer, ScanHazard::UncheckedNeighbour,
+                   ScanHazard::ByteRegisterPart}});
     CHECK(plan.has_value());
     static_cast<void>(run(*plan, bus));
     CHECK(lps.violated); // 0xD0 0x60 writes register 0x50, past 0x33
@@ -912,8 +1037,8 @@ void each_hazard_is_real() {
     DacModel mcp4725;
     Bus bus;
     bus.place(0x62, mcp4725);
-    const auto plan =
-        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::Mcp4725Dac}});
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .absent = {ScanHazard::Mcp4725Dac, ScanHazard::ByteRegisterPart}});
     CHECK(plan.has_value());
     static_cast<void>(run(*plan, bus));
     CHECK(mcp4725.violated);
@@ -922,8 +1047,8 @@ void each_hazard_is_real() {
     RegisterModel aw9523b;
     Bus bus;
     bus.place(0x59, aw9523b);
-    const auto plan =
-        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::GpioExpander}});
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .absent = {ScanHazard::GpioExpander, ScanHazard::ByteRegisterPart}});
     CHECK(plan.has_value());
     static_cast<void>(run(*plan, bus));
     CHECK(aw9523b.violated);
@@ -932,8 +1057,8 @@ void each_hazard_is_real() {
     RegisterModel es7210;
     Bus bus;
     bus.place(0x40, es7210);
-    const auto plan =
-        codecs::plan_scan(ScanBoard{.absent = {ScanHazard::RegisterCodec}});
+    const auto plan = codecs::plan_scan(ScanBoard{
+        .absent = {ScanHazard::RegisterCodec, ScanHazard::ByteRegisterPart}});
     CHECK(plan.has_value());
     static_cast<void>(run(*plan, bus));
     CHECK(es7210.violated);
@@ -955,15 +1080,74 @@ void each_hazard_is_real() {
   }
   {
     // An MCP4725 at 0x61 is no hazard for the SCD30 probe (scd30.h). It
-    // runs under the default plan and the DAC keeps its output.
+    // runs once ByteRegisterPart is ruled out and the DAC keeps its output.
     DacModel mcp4725;
     Bus bus;
     bus.place(0x61, mcp4725);
-    const auto report = run(*kDefault, bus);
+    const auto plan = codecs::plan_scan(
+        ScanBoard{.absent = {ScanHazard::ByteRegisterPart}});
+    CHECK(plan.has_value());
+    const auto report = run(*plan, bus);
     CHECK(!mcp4725.violated);
     CHECK(result_at(report, 0x61, ScanProbe::Scd30)->outcome ==
           ScanOutcome::Unrecognized);
   }
+}
+
+// A PCA9685 can sit at any address from 0x40 to 0x7F (data sheet Rev. 4,
+// figure 4). A board that rules out every other hazard and not
+// ByteRegisterPart never reaches one, and a board that rules it out wrongly
+// gets its LED registers written.
+void byte_register_part_hazard() {
+  constexpr std::array<std::uint8_t, 10> kWriting{
+      0x40, 0x41, 0x44, 0x45, 0x59, 0x5D, 0x61, 0x62, 0x69, 0x6B};
+  constexpr std::array<codecs::ScanHazardSet, 2> kBoards{
+      codecs::ScanHazardSet{ScanHazard::UncheckedNeighbour},
+      kAllButByteRegister};
+  for (const auto address : kWriting) {
+    for (const auto absent : kBoards) {
+      Pca9685Model pca;
+      Bus bus;
+      bus.place(address, pca);
+      const auto plan = codecs::plan_scan(ScanBoard{
+          .absent = absent,
+          .warm_boot = {.scd4x = true, .scd4x_wake_up = true, .sen6x = true}});
+      CHECK(plan.has_value());
+      static_cast<void>(run(*plan, bus, true));
+      CHECK(!bus.touched_any(address));
+      CHECK(!pca.violated);
+    }
+  }
+  // The register writes each command makes on a real PCA9685, table 4.
+  const auto written = [](std::uint8_t address, codecs::ScanHazardSet absent) {
+    Pca9685Model pca;
+    Bus bus;
+    bus.place(address, pca);
+    const auto plan = codecs::plan_scan(ScanBoard{.absent = absent});
+    CHECK(plan.has_value());
+    static_cast<void>(run(*plan, bus));
+    CHECK(pca.violated == pca.last_write.has_value());
+    return pca.last_write;
+  };
+  using Write = std::optional<std::pair<std::uint8_t, std::uint8_t>>;
+  // 0x36 0x82, LED12_ON_L.
+  CHECK(written(0x44, {ScanHazard::ByteRegisterPart}) ==
+        (Write{{std::uint8_t{0x36}, std::uint8_t{0x82}}}));
+  CHECK(written(0x59,
+                {ScanHazard::GpioExpander, ScanHazard::ByteRegisterPart}) ==
+        (Write{{std::uint8_t{0x36}, std::uint8_t{0x82}}}));
+  // The SCD4x serial read 0x36 0x82 writes LED12_ON_L too, and its reply
+  // fails the CRC, so the variant read never goes out.
+  CHECK(written(0x62, {ScanHazard::Mcp4725Dac, ScanHazard::ByteRegisterPart}) ==
+        (Write{{std::uint8_t{0x36}, std::uint8_t{0x82}}}));
+  // 0xFC 0xC9, ALL_LED_OFF_L, which drives every output.
+  CHECK(written(0x41, {ScanHazard::RegisterCodec,
+                       ScanHazard::ByteRegisterPart}) ==
+        (Write{{std::uint8_t{0xFC}, std::uint8_t{0xC9}}}));
+  // The Sensirion 0xD0 and 0xD1 commands point at reserved registers, which
+  // the PCA9685 does not acknowledge, so it keeps its outputs.
+  CHECK(!written(0x6B, {ScanHazard::Imu, ScanHazard::ByteRegisterPart}));
+  CHECK(!written(0x61, {ScanHazard::ByteRegisterPart}));
 }
 
 // An ADXL345 is not a hazard class. The ENS160 probe reads 0x00, gets
@@ -1367,8 +1551,9 @@ void warm_boot() {
   bus.place(0x62, *scd41);
   bus.place(0x6B, *sen63c);
 
-  const auto cold = codecs::plan_scan(ScanBoard{
-      .absent = {ScanHazard::Mcp4725Dac, ScanHazard::Imu}});
+  const auto cold = codecs::plan_scan(
+      ScanBoard{.absent = {ScanHazard::Mcp4725Dac, ScanHazard::Imu,
+                           ScanHazard::ByteRegisterPart}});
   CHECK(cold.has_value());
   const auto refused = run(*cold, bus);
   CHECK(result_at(refused, 0x62, ScanProbe::Scd4x)->outcome ==
@@ -1404,8 +1589,8 @@ void scd4x_variant_unavailable() {
   scd->answer(0x3682, {0x0001, 0x0002, 0x0003});
   Bus bus;
   bus.place(0x62, *scd);
-  const auto plan =
-      codecs::plan_scan(ScanBoard{.absent = {ScanHazard::Mcp4725Dac}});
+  const auto plan = codecs::plan_scan(ScanBoard{
+      .absent = {ScanHazard::Mcp4725Dac, ScanHazard::ByteRegisterPart}});
   CHECK(plan.has_value());
   const auto report = run(*plan, bus);
   const auto step = result_at(report, 0x62, ScanProbe::Scd4x);
@@ -1432,7 +1617,7 @@ void unrecognized_answer() {
   noise->replies[0x3682] = Bytes{1, 2, 3, 4, 5, 6};
   Bus bus;
   bus.place(0x44, *noise);
-  const auto report = run(*kDefault, bus);
+  const auto report = run(*kExample, bus);
   CHECK(result_at(report, 0x44, ScanProbe::ShtPair)->outcome ==
         ScanOutcome::Unrecognized);
 }
@@ -1806,6 +1991,7 @@ void names() {
 int main() {
   default_rules_touch_no_hazard();
   each_hazard_is_real();
+  byte_register_part_hazard();
   adxl345_is_safe_for_ens160();
   worked_example();
   full_bus();

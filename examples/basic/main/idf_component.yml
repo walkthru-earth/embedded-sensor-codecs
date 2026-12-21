@@ -2,5 +2,8 @@ dependencies:
   idf: ">=6.1"
   walkthru-earth/embedded-sensor-codecs:
     # Use the checkout this example lives in. Downstream projects use the
-    # git form shown in the README instead.
+    # git form shown in the README instead. The version lets a copy of this
+    # example outside the repository resolve the component from the
+    # registry, as the Espressif led_strip example does.
+    version: "*"
     override_path: "../../../"

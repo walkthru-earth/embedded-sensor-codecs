@@ -379,6 +379,12 @@ void identify_refusals() {
 void measure() {
   FakeSensirionBus bus;
   Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen55);
+  // 0x0413 needs a stored firmware version above 0.7.
+  bus.reply({0x0200});
+  CHECK(sensor.firmware_version().has_value());
+  bus.commands.clear();
+  bus.writes.clear();
+  bus.delays.clear();
   CHECK(sensor.start_measurement().has_value());
   bus.reply({0x0001});
   const auto ready = sensor.data_ready();
@@ -457,6 +463,8 @@ void gating() {
 void crc_nack_and_short_read() {
   FakeSensirionBus bus;
   Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen55);
+  bus.reply({0x0200});
+  CHECK(sensor.firmware_version().has_value());
   // A CRC flip in the last word fails the whole read, no partial row.
   bus.reply(kWords);
   bus.corrupt_byte = 23;
@@ -549,6 +557,82 @@ void unset_io() {
   Sen5x empty(Sen5xIo{});
   CHECK(empty.data_ready().error() == Sen5xError::IoUnset);
 }
+
+// The PM note gives 0x0413 to firmware above 0.7. With byte 1 read as the
+// minor, as the Sensirion driver reads it, that is 0.8 or later. No stored
+// version, or one at or below 0.7, returns NotSupported with no bus traffic.
+void firmware_gate() {
+  static_assert(Sen5x::kReadMeasuredPmValues.min_firmware ==
+                codecs::Sen5xVersion{.major = 0, .minor = 8});
+  static_assert(Sen5x::kReadMeasuredValues.min_firmware ==
+                codecs::Sen5xVersion{});
+  static_assert(codecs::Sen5xVersion{0, 7} < codecs::Sen5xVersion{0, 8});
+  static_assert(codecs::Sen5xVersion{1, 0} > codecs::Sen5xVersion{0, 8});
+
+  // A member given at construction, no version read yet.
+  {
+    FakeSensirionBus bus;
+    Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen55);
+    CHECK(!sensor.firmware().has_value());
+    CHECK(!sensor.supports(Sen5x::kReadMeasuredPmValues));
+    CHECK(sensor.read_pm_values().error() == Sen5xError::NotSupported);
+    CHECK(bus.commands.empty() && bus.delays.empty() && bus.reads == 0);
+  }
+  // Firmware 0.7 is not above 0.7.
+  {
+    FakeSensirionBus bus;
+    Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen50);
+    bus.reply({0x0007});
+    CHECK(sensor.firmware_version().has_value());
+    CHECK((sensor.firmware() == codecs::Sen5xVersion{0, 7}));
+    bus.commands.clear();
+    CHECK(sensor.read_pm_values().error() == Sen5xError::NotSupported);
+    CHECK(bus.commands.empty());
+    // Ungated commands still go out.
+    CHECK(sensor.start_measurement().has_value());
+    CHECK((bus.commands == std::vector<std::uint16_t>{0x0021}));
+  }
+  // Firmware 0.8 from firmware_version() opens it.
+  {
+    FakeSensirionBus bus;
+    Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen50);
+    bus.reply({0x0008});
+    CHECK(sensor.firmware_version().has_value());
+    bus.commands.clear();
+    bus.reply(kPmWords);
+    const auto pm = sensor.read_pm_values();
+    CHECK(pm && *pm->typical_particle_size_um == 0.625f);
+    CHECK((bus.commands == std::vector<std::uint16_t>{0x0413}));
+  }
+  // identify() stores the version, and an unknown member still gets 0x0413,
+  // which every member lists.
+  {
+    FakeSensirionBus bus;
+    Sen5x sensor(bus.io<Sen5xIo>());
+    bus.reply_text("SEN56");
+    bus.reply_text("1");
+    bus.reply({0x0100});
+    CHECK(sensor.identify().has_value());
+    CHECK((sensor.firmware() == codecs::Sen5xVersion{1, 0}));
+    bus.commands.clear();
+    bus.reply(kPmWords);
+    CHECK(sensor.read_pm_values().has_value());
+    CHECK((bus.commands == std::vector<std::uint16_t>{0x0413}));
+  }
+  // identify() forgets the version first, so a failed one shuts the gate.
+  {
+    FakeSensirionBus bus;
+    Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen55);
+    bus.reply({0x0200});
+    CHECK(sensor.firmware_version().has_value());
+    bus.reply_text("SPS30");
+    CHECK(sensor.identify().error() == Sen5xError::UnknownProduct);
+    CHECK(!sensor.firmware().has_value());
+    bus.commands.clear();
+    CHECK(sensor.read_pm_values().error() == Sen5xError::NotSupported);
+    CHECK(bus.commands.empty());
+  }
+}
 } // namespace
 
 int main() {
@@ -561,5 +645,6 @@ int main() {
   status_bits();
   cleaning_and_reset();
   unset_io();
+  firmware_gate();
   return 0;
 }
