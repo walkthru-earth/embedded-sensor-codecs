@@ -200,7 +200,13 @@ identify_0x46(const ClimateIo &io) noexcept {
 // 2 unless a step 1 write failed, so it never gets 0xFE, its soft reset.
 // An INA219 takes 0xFC as a pointer to no register and receives one data
 // byte, not the two a register write needs (SBOS448G 8.5.6). Its datasheet
-// does not say whether it ACKs, so it ends as Unrecognized either way.
+// does not say whether it ACKs that byte or what a read from that pointer
+// returns. If it NACKs, step 2 runs and ends as Unrecognized unless the
+// INA219 returns 0x1050 and then 0x5449. If it ACKs, step 1 accepts the
+// replies only when they pass every CRC and are not all 0x00, which
+// Sht2x::identify() refuses as ZeroId. The tests show that zeros, ones and
+// other bytes that fail a CRC end as Unrecognized. They cannot show what a
+// real INA219 returns, so that outcome is likely but not proven.
 //
 // Run it only when the board says 0x40 is free of other devices. A part
 // with writable registers at 0x40 would take step 1 as a write of 0xC9 to

@@ -104,6 +104,36 @@ void sht_pair_failures() {
   CHECK(codecs::identify_0x46(quiet.io()).error() ==
         ClimateIdentifyError::Unrecognized);
 
+  // NoDevice needs both writes NACKed. One NACK with the other family
+  // failing another way is Unrecognized.
+  {
+    // SHT3x write NACK, SHT4x write ACK and read NACK.
+    FakeBus bus;
+    bus.nack_next_write();
+    const auto id = codecs::identify_0x44(bus.io());
+    CHECK(!id && id.error() == ClimateIdentifyError::Unrecognized);
+    CHECK(bus.writes.size() == 2);
+  }
+  {
+    // SHT3x write NACK, SHT4x reply with a bad CRC.
+    FakeBus bus;
+    bus.nack_next_write();
+    auto bad = sensirion_words({0x1234, 0x5678});
+    bad[5] ^= 0x01;
+    bus.reply(0x45, bad);
+    const auto id = codecs::identify_0x45(bus.io());
+    CHECK(!id && id.error() == ClimateIdentifyError::Unrecognized);
+  }
+  {
+    // SHT3x write ACK and read NACK, SHT4x write NACK.
+    FakeBus bus;
+    bus.ack_next_write();
+    bus.nack_next_write();
+    const auto id = codecs::identify_0x44(bus.io());
+    CHECK(!id && id.error() == ClimateIdentifyError::Unrecognized);
+    CHECK(bus.writes.size() == 2);
+  }
+
   CHECK(codecs::identify_0x44(codecs::ClimateIo{}).error() ==
         ClimateIdentifyError::IoUnset);
   CHECK(codecs::identify_0x46(codecs::ClimateIo{}).error() ==
@@ -154,6 +184,25 @@ void at_0x40() {
   CHECK(codecs::identify_0x40(ina.io()).error() ==
         ClimateIdentifyError::Unrecognized);
   CHECK(ina.writes.size() == 1); // no 0xFF, no 0xFE
+
+  // A part that ACKs every write and reads 0x00. Every CRC with init 0x00
+  // passes, and only the ZeroId check keeps it from reading as an SHT2x
+  // with serial 0.
+  FakeBus zeros;
+  zeros.reply(0x40, Bytes(6, 0x00));
+  zeros.reply(0x40, Bytes(8, 0x00));
+  const auto zero_id = codecs::identify_0x40(zeros.io());
+  CHECK(!zero_id.has_value());
+  CHECK(!zero_id && zero_id.error() == ClimateIdentifyError::Unrecognized);
+  CHECK(zeros.writes.size() == 2); // no 0x84 0xB8, no 0xFF, no 0xFE
+  CHECK(zeros.pending() == 0);
+
+  // The same with 0xFF, which fails the first CRC.
+  FakeBus ones;
+  ones.reply(0x40, Bytes(6, 0xFF));
+  const auto ones_id = codecs::identify_0x40(ones.io());
+  CHECK(!ones_id && ones_id.error() == ClimateIdentifyError::Unrecognized);
+  CHECK(ones.writes.size() == 1);
 
   // A part that NACKs 0xFC 0xC9 and is not an HDC1080.
   FakeBus other;

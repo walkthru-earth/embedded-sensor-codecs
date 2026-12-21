@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <expected>
 #include <initializer_list>
 #include <string_view>
 #include <utility>
@@ -189,6 +190,11 @@ Bytes first_cumulative(std::array<std::uint8_t, 4> d) {
           d[3], crc_of({d[0], d[1], d[2], d[3]})};
 }
 
+template <class T>
+bool fails_with(const std::expected<T, Sht2xError> &result, Sht2xError error) {
+  return !result.has_value() && result.error() == error;
+}
+
 void variant_names() {
   for (int v = 1; v <= 8; ++v) {
     const auto variant = static_cast<Sht2xVariant>(v);
@@ -196,9 +202,12 @@ void variant_names() {
     CHECK(codecs::sht2x_capabilities(variant).relative_humidity_percent);
   }
   CHECK(codecs::sht2x_variant_name(static_cast<Sht2xVariant>(0)) == "unknown");
-  for (int e = 1; e <= 9; ++e)
+  for (int e = 1; e <= 10; ++e)
     CHECK(std::string_view(codecs::sht2x_error_name(
               static_cast<Sht2xError>(e))) != "unknown");
+  CHECK(std::string_view(codecs::sht2x_error_name(
+            static_cast<Sht2xError>(11))) == "unknown");
+  static_assert(static_cast<int>(Sht2xError::ZeroId) == 10);
 }
 
 void identify_silabs() {
@@ -388,6 +397,59 @@ void identify_failures() {
   first_nack.nack_next_write();
   CHECK(Sht2x::identify(first_nack.io()).error() == Sht2xError::WriteNack);
   CHECK(Sht2x::identify(codecs::ClimateIo{}).error() == Sht2xError::IoUnset);
+
+  // A bus that ACKs every write and reads 0x00, SDA held low for example.
+  // With CRC init 0x00 every CRC of the reply passes, so only the zero
+  // check refuses it, before any firmware read.
+  static_assert(crc0(std::array<std::uint8_t, 2>{0x00, 0x00}) == 0x00);
+  FakeBus zeros;
+  zeros.reply(0x40, Bytes(6, 0x00));
+  zeros.reply(0x40, Bytes(8, 0x00));
+  CHECK(fails_with(Sht2x::identify(zeros.io()), Sht2xError::ZeroId));
+  CHECK(zeros.writes.size() == 2);
+  CHECK(zeros.pending() == 0);
+  // The same at 0x41.
+  FakeBus zeros_41;
+  zeros_41.reply(0x41, Bytes(6, 0x00));
+  zeros_41.reply(0x41, Bytes(8, 0x00));
+  CHECK(fails_with(Sht2x::identify(zeros_41.io(), 0x41), Sht2xError::ZeroId));
+
+  // Zeros in one access only are still a serial, the documents rule out
+  // none. Here SNB_3 to SNB_0 are zero.
+  FakeBus half;
+  half.reply(0x40, second_cumulative(0x01, 0x12, 0x00, 0x80));
+  half.reply(0x40, Bytes(8, 0x00));
+  const auto half_id = Sht2x::identify(half.io());
+  CHECK(half_id && half_id->variant == Sht2xVariant::Sht2xCompatible);
+  CHECK(half_id->serial == 0x0080000000000112ull);
+  // And SNC and SNA zero with a real SNB.
+  FakeBus other_half;
+  other_half.reply(0x40, Bytes(6, 0x00));
+  other_half.reply(0x40, first_cumulative({0x76, 0x54, 0x32, 0x10}));
+  const auto other_id = Sht2x::identify(other_half.io());
+  CHECK(other_id && other_id->serial == 0x0000765432100000ull);
+
+  // A bus that reads 0xFF fails the first CRC, 0xAC for 0xFF from 0x00.
+  FakeBus ones;
+  ones.reply(0x40, Bytes(6, 0xFF));
+  CHECK(fails_with(Sht2x::identify(ones.io()), Sht2xError::Unrecognized));
+  CHECK(ones.writes.size() == 1);
+}
+
+// Si70xx parts have no diagnostic words, so a zero temperature word decodes
+// as the formula value, -46.85 C. A bus held low still fails measure(),
+// because the zero humidity word names temperature in its status bit.
+void si70xx_zero_words() {
+  static_assert(Sht2x::temperature_c(0x0000) == -46.85f);
+  FakeBus bus;
+  Sht2x si7021(bus.io(), Sht2xVariant::Si7021);
+  bus.reply(0x40, Bytes(3, 0x00));
+  const auto word =
+      si7021.measure_word(Sht2xQuantity::Temperature, Sht2xResolution::Rh12T14);
+  CHECK(word && *word == 0x0000);
+  bus.reply(0x40, Bytes(3, 0x00));
+  bus.reply(0x40, Bytes(3, 0x00));
+  CHECK(fails_with(si7021.measure(), Sht2xError::WrongQuantity));
 }
 
 void measure() {
@@ -479,6 +541,7 @@ int main() {
   identify_si7013_at_0x41();
   diagnostics();
   identify_failures();
+  si70xx_zero_words();
   measure();
   registers_and_reset();
   return 0;
