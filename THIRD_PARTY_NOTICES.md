@@ -107,11 +107,12 @@ pressure to the operating range, `bme68x.c` caps the heater target at
 400 °C and divides by 1000 in its integer heater formula, `bmp3.c` refuses
 a normal mode period that is not longer than one conversion, and the int32
 cube term of the `bme68x.c` pressure formula overflows from about
-1065 hPa with the trim words of `tests/test_bme68x.cpp`. The tests compiled these drivers in a scratch harness, which is
-not part of this repository, to check their dig_H3, par_h3, PAR_P4,
-pressure branch and overflow vectors. Two facts come from the BME68x Sensor API because the
-datasheets do not state them. The signedness of each BME68x calibration
-word is the type of its `bme68x_calib` member. For `variant_id` at 0xF0,
+1065 hPa with the trim words of `tests/test_bme68x.cpp`. During review the
+dig_H3, par_h3, PAR_P4, pressure branch and overflow vectors of the tests
+were compared with these drivers outside this repository. This repository
+builds no Bosch code. Two facts come from the BME68x Sensor API because
+the datasheets do not state them. The signedness of each BME68x
+calibration word is the type of its `bme68x_calib` member. For `variant_id` at 0xF0,
 `bme68x_defs.h` names 0x00 `BME68X_VARIANT_GAS_LOW` and 0x01
 `BME68X_VARIANT_GAS_HIGH`, and `bme68x.c` uses the gas high formula only
 for 0x01 and the gas low formula for every other value. The API does not

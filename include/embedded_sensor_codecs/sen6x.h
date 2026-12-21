@@ -25,7 +25,7 @@
 // variant does not list, and never sends a firmware gated command below its
 // threshold or while the firmware version is unknown. It returns
 // Sen6xError::NotSupported with no bus traffic instead. Before any
-// identification the 1.1.0 calls are not gated, as in 1.1.0. Measurement and
+// identification the 1.0.0 calls are not gated, as in 1.0.0. Measurement and
 // idle mode are not tracked, the caller keeps to the mode table 27 gives.
 //
 // SEN60 is not here. It was a different device at 0x6C with its own commands,
@@ -874,7 +874,7 @@ public:
   // variant takes only the commands every member lists. Every identify()
   // first forgets the earlier variant and firmware version, so a version
   // read from another sensor never opens a gate. A failed identify() leaves
-  // the 1.1.0 calls ungated again.
+  // the 1.0.0 calls ungated again.
   //
   // Other devices at 0x6B. The QMI8658A IMU answers at 0x6B when its SA0 pin
   // is low (QMI8658A datasheet rev A, section 1.6), as on the Waveshare
@@ -1039,7 +1039,7 @@ public:
     return ((*words)[0] & 0x00FFu) != 0;
   }
 
-  // The SEN63C layout, as in 1.1.0. NotSupported once another variant is
+  // The SEN63C layout, as in 1.0.0. NotSupported once another variant is
   // identified or the variant is unknown.
   [[nodiscard]] std::expected<Sen63cValues, Sen6xError>
   read_sen63c_values() noexcept {
@@ -1449,7 +1449,7 @@ private:
     return !found || found->co2_conditioning;
   }
 
-  // Before any identification the 1.1.0 CO2 calls stay ungated.
+  // Before any identification the 1.0.0 CO2 calls stay ungated.
   [[nodiscard]] constexpr bool co2_group_allowed() const noexcept {
     if (!identified_)
       return true;

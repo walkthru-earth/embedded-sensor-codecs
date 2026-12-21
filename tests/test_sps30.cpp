@@ -423,7 +423,7 @@ void identify_and_variant() {
 }
 // Table 8 ties Sleep, Wake-up and Clear Device Status Register to firmware 2.0
 // and Read Device Status Register to 2.2. A stored version below that gate
-// returns NotSupported with no bus traffic. No stored version leaves the 1.1.0
+// returns NotSupported with no bus traffic. No stored version leaves these
 // calls ungated, and every identify() forgets the version first.
 void firmware_gates() {
   static_assert(Sps30::kSleep.min_firmware == codecs::Sps30Version{2, 0});
@@ -498,7 +498,7 @@ void firmware_gates() {
     CHECK((bus.commands == std::vector<std::uint16_t>{0xD206}));
   }
   // identify() forgets the version first. One that fails before the version
-  // read leaves the calls ungated, as in 1.1.0.
+  // read leaves the calls ungated.
   {
     FakeBus bus;
     Sps30 sensor(bus.io());
