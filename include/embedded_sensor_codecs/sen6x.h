@@ -25,8 +25,11 @@
 // variant does not list, and never sends a firmware gated command below its
 // threshold or while the firmware version is unknown. It returns
 // Sen6xError::NotSupported with no bus traffic instead. Before any
-// identification the 1.0.0 calls are not gated, as in 1.0.0. Measurement and
-// idle mode are not tracked, the caller keeps to the mode table 27 gives.
+// identification the 1.0.0 calls are not gated, as in 1.0.0. The newer
+// read_values(), read_raw_values(), perform_co2_factory_reset() and
+// sht_heater_measurements() need a known variant and return NotSupported
+// until then. Measurement and idle mode are not tracked, the caller keeps to
+// the mode table 27 gives.
 //
 // SEN60 is not here. It was a different device at 0x6C with its own commands,
 // and datasheet version 1.0 section 8 says version 0.91 removed it.

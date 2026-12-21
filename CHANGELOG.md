@@ -311,8 +311,14 @@ its changes are listed here.
 - New error values in enums that 1.0.0 shipped. `Sen6xError` gains
   `UnknownVariant` (9) and `NotSupported` (10), and `Ltr553Error` gains
   `UnknownRevision` (5). A switch over one of them needs the new case.
-- `Sen6x` behaves as in 1.0.0 until `identify()` or `assume_variant()` is
-  called. No command is gated and the 24 s CO2 window applies as before.
+- Until `identify()` or `assume_variant()` is called, the `Sen6x` commands
+  that 1.0.0 had are not gated and the 24 s CO2 window applies as before.
+  The new calls that need a known variant return `NotSupported` with no
+  bus traffic until then. These are `read_values()`, `read_raw_values()`
+  and `perform_co2_factory_reset()`, and `sht_heater_measurements()`, which
+  also needs a known firmware version. The new `activate_sht_heater()` is
+  not gated and waits the 1300 ms of older firmware until the variant and
+  firmware are known.
   `sen6x_crc8` now calls `sensirion_crc8`. Its signature and results are
   the same.
 - `Frame` holds the new fields and `Parser` a 40 byte buffer and the
