@@ -352,6 +352,16 @@ void identify_the_measured_sen63c() {
   CHECK((identity->firmware == Sen6xVersion{.major = 5, .minor = 2}));
   bus.reply({1, 2, 3, 4, 5, 6, 7});
   CHECK(sensor.read_sen63c_values().has_value());
+
+  // Unknown text in the same form still names no variant.
+  FakeBus other_bus;
+  Sen6x other(other_bus.io());
+  other_bus.reply_text("00085600");
+  other_bus.reply_text("SEN63C");
+  reply_serial_and_version(other_bus);
+  const auto unknown = other.identify();
+  CHECK(unknown.has_value() && !unknown->variant.has_value());
+  CHECK(fails_with(other.read_sen63c_values(), Sen6xError::NotSupported));
 }
 
 void identify_falls_back_to_the_name() {

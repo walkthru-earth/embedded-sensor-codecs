@@ -115,7 +115,7 @@ else()
     endif()
     # The sanitizers do not see .error() read on a std::expected that holds a
     # value. These do, and abort. Each standard library ignores the other's
-    # macro.
+    # macro. The libc++ one needs libc++ 18 or later and does nothing before.
     if(ENABLE_LIBRARY_ASSERTIONS)
         target_compile_definitions(embedded_sensor_codecs PUBLIC
             _GLIBCXX_ASSERTIONS

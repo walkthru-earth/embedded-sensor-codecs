@@ -73,6 +73,7 @@ The first consumer is the OpenSensor firmware
   `static_assert` may read it, since the compiler rejects the bad read.
 - `ENABLE_LIBRARY_ASSERTIONS` turns on `_GLIBCXX_ASSERTIONS` and libc++
   extensive hardening, which abort on such a read. Both presets and CI set it.
+  The libc++ macro needs libc++ 18 or later and does nothing before that.
 - `tests/negative/` holds sources that must not compile, each with the
   expected diagnostic text in `CMakeLists.txt`. A new compile time guard needs
   a negative compile.
@@ -141,10 +142,13 @@ a row in `THIRD_PARTY_NOTICES.md` and `NOTICE`, and `license` in
    notes go in the GitHub release.
 
    ```sh
-   git tag vX.Y.Z <full merge commit sha>
+   git tag --no-sign vX.Y.Z <full merge commit sha>
    git cat-file -t vX.Y.Z   # must print commit, not tag
    git push origin vX.Y.Z
    ```
+
+   `--no-sign` is needed where `tag.gpgSign` is true. Without it git makes a
+   signed, annotated tag and stops to ask for a message.
 
    An annotated tag names a tag object, not the commit. The ESP-IDF component
    manager then locks the tag object in the consumer's `dependencies.lock`,
