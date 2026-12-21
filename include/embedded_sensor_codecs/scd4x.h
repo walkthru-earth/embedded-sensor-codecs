@@ -27,6 +27,19 @@
 // refused command most likely NACKs, which looks like an empty address. So
 // at every boot a board calls prepare_after_warm_boot() and then
 // identify().
+//
+// Command gating. Table 9 lists measure_single_shot,
+// measure_single_shot_rht_only, power_down, wake_up and the ASC period
+// commands under "Single shot measurement mode (SCD41 & SCD43)", and section
+// 3.11 is headed "SCD41 & SCD43 only". The datasheet does not say what an
+// SCD40 does with them. So the driver keeps the variant that identify() or
+// assume_variant() found and returns Scd4xError::NotSupported with no bus
+// traffic for a single shot command the variant does not list. Before any
+// identification the variant is not known, so the single shot commands are
+// refused too, as Sen6x::read_values() is. Every other command here is
+// listed for all three members and is never gated. prepare_after_warm_boot()
+// is meant to run before identify(), so it may send wake_up then, and skips
+// it once an SCD40 is known.
 
 #include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/version.h"
@@ -71,6 +84,9 @@ enum class [[nodiscard]] Scd4xError : std::uint8_t {
   // perform_forced_recalibration answered 0xFFFF, the FRC failed because
   // the sensor was not operated before the command (3.8.1)
   FrcFailed = 8,
+  // The identified or assumed variant does not list the command (table 9),
+  // or no variant is known yet. No bus traffic
+  NotSupported = 9,
 };
 
 [[nodiscard]] constexpr const char *
@@ -92,6 +108,8 @@ scd4x_error_name(Scd4xError error) noexcept {
     return "variant-unavailable";
   case Scd4xError::FrcFailed:
     return "frc-failed";
+  case Scd4xError::NotSupported:
+    return "not-supported";
   }
   return "unknown";
 }
@@ -109,7 +127,9 @@ struct Scd4xCapabilities {
   bool co2_ppm = false;
   bool temperature_c = false;
   bool relative_humidity_percent = false;
-  // measure_single_shot and measure_single_shot_rht_only, 3.11
+  // The table 9 group "Single shot measurement mode (SCD41 & SCD43)",
+  // section 3.11. The driver sends measure_single_shot,
+  // measure_single_shot_rht_only and wake_up from it
   bool single_shot = false;
   // Upper end of the CO2 range with a specified accuracy, table 1. The
   // output range is 0 to 40000 ppm for every member.
@@ -236,11 +256,13 @@ public:
   // Brings a sensor left in any state by an earlier boot to the idle state,
   // so identify() can run. Call it once at boot, before identify().
   //   1. wake_up, 0x36F6, then 30 ms (3.11.4). Skipped when `wake_up` is
-  //      false. It is listed for the SCD41 and SCD43 only, and the sensor
-  //      never acknowledges it, so its result is ignored. Sent to an SCD40,
-  //      or to a sensor that is measuring, it is outside table 9 and its
-  //      outcome is not documented. A board that knows its sensor never
-  //      sleeps, an SCD40 for example, may pass false.
+  //      false, and when identify() or assume_variant() found a variant
+  //      without the single shot group, an SCD40. It is listed for the
+  //      SCD41 and SCD43 only, and the sensor never acknowledges it, so its
+  //      result is ignored. Sent to an SCD40 of unknown variant, or to a
+  //      sensor that is measuring, it is outside table 9 and its outcome is
+  //      not documented. A board that knows its sensor never sleeps, an
+  //      SCD40 for example, may pass false.
   //   2. stop_periodic_measurement, 0x3F86, then 500 ms (3.6.3). Table 9
   //      allows it while measuring. A NACK here is ignored too, because an
   //      idle sensor may refuse it and the datasheet does not say.
@@ -253,7 +275,7 @@ public:
   prepare_after_warm_boot(bool wake_up = true) noexcept {
     if (!io_ready())
       return std::unexpected(Scd4xError::IoUnset);
-    if (wake_up) {
+    if (wake_up && (variant_ == kNoVariant || single_shot_listed())) {
       (void)io_.write(io_.context, kAddress, encode_command(kWakeUp.id));
       wait(kWakeUp);
     }
@@ -285,7 +307,13 @@ public:
   // 5-2), and 0x20 0x2F sets 10, 100 kOhm. The EEPROM is not touched, so a
   // power cycle restores it. Never call identify() where an MCP4725 may
   // sit at 0x62. No other part was checked.
+  //
+  // Every identify() first forgets the earlier variant. On success the
+  // driver keeps the new one and gates the single shot commands by it. A
+  // failed identify(), VariantUnavailable included, leaves no variant, so
+  // the single shot commands return NotSupported.
   [[nodiscard]] std::expected<Scd4xIdentity, Scd4xError> identify() noexcept {
+    variant_ = kNoVariant;
     const auto serial = read_words<3>(kGetSerialNumber);
     if (!serial)
       return std::unexpected(serial.error());
@@ -299,9 +327,29 @@ public:
     const auto member = decode_variant((*variant)[0]);
     if (!member)
       return std::unexpected(member.error());
+    variant_ = *member;
     return Scd4xIdentity{.variant = *member,
                          .serial_number = decode_serial(*serial),
                          .variant_word = (*variant)[0]};
+  }
+
+  // For a board that knows its member without identify(), for example a
+  // sensor whose firmware does not answer get_sensor_variant. Gates the
+  // commands as identify() would. A number outside Scd4xVariant returns
+  // OutOfRange and changes nothing. No bus traffic.
+  [[nodiscard]] std::expected<void, Scd4xError>
+  assume_variant(Scd4xVariant variant) noexcept {
+    if (scd4x_info(variant) == nullptr)
+      return std::unexpected(Scd4xError::OutOfRange);
+    variant_ = variant;
+    return {};
+  }
+
+  // The variant identify() or assume_variant() found, empty when none did.
+  [[nodiscard]] constexpr std::optional<Scd4xVariant> variant() const noexcept {
+    if (variant_ == kNoVariant)
+      return std::nullopt;
+    return variant_;
   }
 
   // Idle state only. A new reading every kPeriodicIntervalMs (3.6.1).
@@ -351,15 +399,18 @@ public:
   }
 
   // SCD41 and SCD43 only, idle state. Blocks the 5000 ms execution time,
-  // then read_measurement() gives the result (3.11.1).
+  // then read_measurement() gives the result (3.11.1). NotSupported with no
+  // bus traffic for an SCD40 or before identify() or assume_variant(), see
+  // the top of this file.
   [[nodiscard]] std::expected<void, Scd4xError> measure_single_shot() noexcept {
-    return send(kMeasureSingleShot);
+    return send_single_shot(kMeasureSingleShot);
   }
 
-  // SCD41 and SCD43 only, idle state. Blocks 50 ms (3.11.2).
+  // SCD41 and SCD43 only, idle state. Blocks 50 ms (3.11.2). Gated as
+  // measure_single_shot().
   [[nodiscard]] std::expected<void, Scd4xError>
   measure_single_shot_rht_only() noexcept {
-    return send(kMeasureSingleShotRhtOnly);
+    return send_single_shot(kMeasureSingleShotRhtOnly);
   }
 
   // Any mode. Overrides any altitude compensation. Volatile, 3.7.5 says it
@@ -533,6 +584,33 @@ public:
   }
 
 private:
+  // Not a member. Never stored in a released enum value, 0 stays unknown.
+  static constexpr Scd4xVariant kNoVariant = static_cast<Scd4xVariant>(0);
+
+  [[nodiscard]] static constexpr const Scd4xVariantInfo *
+  scd4x_info(Scd4xVariant variant) noexcept {
+    for (const auto &info : kVariants)
+      if (info.variant == variant)
+        return &info;
+    return nullptr;
+  }
+
+  // True when the known variant lists the single shot group. False before
+  // any identification.
+  [[nodiscard]] constexpr bool single_shot_listed() const noexcept {
+    const Scd4xVariantInfo *info = scd4x_info(variant_);
+    return info != nullptr && info->capabilities.single_shot;
+  }
+
+  [[nodiscard]] std::expected<void, Scd4xError>
+  send_single_shot(Scd4xCommand command) noexcept {
+    if (!io_ready())
+      return std::unexpected(Scd4xError::IoUnset);
+    if (!single_shot_listed())
+      return std::unexpected(Scd4xError::NotSupported);
+    return send(command);
+  }
+
   [[nodiscard]] constexpr bool io_ready() const noexcept {
     return io_.write != nullptr && io_.read != nullptr &&
            io_.delay_ms != nullptr;
@@ -587,6 +665,9 @@ private:
   }
 
   Scd4xIo io_;
+  // A plain field rather than std::optional, as in Sen6x, so GCC 16 at -O3
+  // with ASan raises no -Wmaybe-uninitialized.
+  Scd4xVariant variant_ = kNoVariant;
 };
 
 // The member's name, "scd40", "scd41" or "scd43". "unknown" for a number
