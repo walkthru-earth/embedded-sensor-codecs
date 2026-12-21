@@ -27,8 +27,8 @@
 // with them. Once version() or identify() has read the firmware version, the
 // driver keeps it and returns Sps30Error::NotSupported with no bus traffic
 // for a command below its version. Without a stored version these four calls
-// are not gated, as in 1.1.0, the way Sen6x leaves its 1.1.0 calls ungated
-// before identify(). Every identify() first forgets the stored version, so a
+// are not gated, the way Sen6x leaves its 1.0.0 calls ungated before
+// identify(). Every identify() first forgets the stored version, so a
 // failed identify() leaves them ungated again.
 
 #include "embedded_sensor_codecs/sensirion_crc.h"

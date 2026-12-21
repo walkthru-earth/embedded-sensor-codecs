@@ -2,7 +2,7 @@
 // product type with the product name fallback, the measured and raw values
 // of every layout with their sentinels, command gating by variant and
 // firmware, the per variant CO2 window, the warm reboot helper and the per
-// variant status bits. test_sen6x.cpp keeps the 1.1.0 SEN63C tests as they
+// variant status bits. test_sen6x.cpp keeps the 1.0.0 SEN63C tests as they
 // were.
 
 #include "embedded_sensor_codecs/sen6x.h"
@@ -153,7 +153,7 @@ static_assert(Sen6xVersion{.major = 1, .minor = 2} >
 static_assert(Sen6xVersion{.major = 2, .minor = 0} >
               Sen6xVersion{.major = 1, .minor = 9});
 
-// The SEN63C decode of the family matches the 1.1.0 SEN63C decode.
+// The SEN63C decode of the family matches the 1.0.0 SEN63C decode.
 constexpr Sen63cValues kOld =
     Sen6x::decode_sen63c({123, 0xFFFF, 0, 6000, 4500, 5000, 415});
 constexpr Sen6xValues kNew = Sen6x::decode_measured<Sen6xVariant::Sen63c>(
@@ -735,7 +735,7 @@ void gating_by_variant() {
   }
 
   {
-    // Before any identification the 1.1.0 calls are not gated, and the
+    // Before any identification the 1.0.0 calls are not gated, and the
     // family reads have no layout to use.
     FakeBus bus;
     Sen6x sensor(bus.io());
