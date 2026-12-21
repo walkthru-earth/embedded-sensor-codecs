@@ -272,11 +272,16 @@ struct Bmp5xxRaw {
 // the reset value 0x7F7F7F. That value decodes to 127.5 °C and 1305.6 hPa,
 // outside the operating range of -40 to 85 °C and 30 to 125 kPa (BMP581 1),
 // so no real reading is lost. Treating it as "no data" is a project choice,
-// the datasheet only gives it as the reset value.
+// the datasheet only gives it as the reset value. Any other value outside the
+// range in bosch_common.h is empty too and sets `out_of_range`. That
+// includes every negative pressure, for example 0x800000, which the
+// datasheet does not define as a marker and which decodes to -1310.72 hPa.
+// The two channels are compensated on the chip and are judged on their own.
 struct Bmp5xxValues {
   Bmp5xxRaw raw{};
   std::optional<float> temperature_c;
   std::optional<float> pressure_hpa;
+  bool out_of_range = false;
 };
 
 // STATUS (0x28) and INT_STATUS (0x27) for the post power-up check of BMP581
@@ -323,6 +328,15 @@ public:
   static constexpr std::uint8_t kShadowSelectIirT = 0x08; // shdw_sel_iir_t
   static constexpr std::uint8_t kShadowSelectIirP = 0x20; // shdw_sel_iir_p
   static constexpr std::int32_t kResetValue = 0x7F7F7F;
+  // What decode() reports, the operating range of -40 to 85 °C and 30 to
+  // 125 kPa (BMP581 and BMP585 key features) widened by the margin in
+  // bosch_common.h, in the raw units, 1/2^16 °C and 1/2^6 Pa.
+  static constexpr std::int32_t kMinRawTemperature =
+      kBoschMinTemperatureCentiC * 65536 / 100;
+  static constexpr std::int32_t kMaxRawTemperature =
+      kBoschMaxTemperatureCentiC * 65536 / 100;
+  static constexpr std::int32_t kMinRawPressure = kBoschMinPressurePa * 64;
+  static constexpr std::int32_t kMaxRawPressure = kBoschMaxPressurePa1250 * 64;
   // BMP581 table 4. Times after power-up, wake up and changes.
   static constexpr std::uint32_t kPowerUpMs = 2;          // t_powup
   static constexpr std::uint32_t kStartupMs = 3;          // tstartup
@@ -592,10 +606,19 @@ public:
   decode(const Bmp5xxRaw &raw) noexcept {
     Bmp5xxValues values;
     values.raw = raw;
-    if (raw.temperature != kResetValue)
-      values.temperature_c = static_cast<float>(raw.temperature) / 65536.0f;
-    if (raw.pressure != kResetValue)
-      values.pressure_hpa = static_cast<float>(raw.pressure) / 6400.0f;
+    if (raw.temperature != kResetValue) {
+      if (raw.temperature < kMinRawTemperature ||
+          raw.temperature > kMaxRawTemperature)
+        values.out_of_range = true;
+      else
+        values.temperature_c = static_cast<float>(raw.temperature) / 65536.0f;
+    }
+    if (raw.pressure != kResetValue) {
+      if (raw.pressure < kMinRawPressure || raw.pressure > kMaxRawPressure)
+        values.out_of_range = true;
+      else
+        values.pressure_hpa = static_cast<float>(raw.pressure) / 6400.0f;
+    }
     return values;
   }
 

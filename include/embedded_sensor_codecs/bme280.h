@@ -71,6 +71,11 @@ enum class [[nodiscard]] Bme280Error : std::uint8_t {
   WriteFailed = 4,    // a write got a NACK or a bus error
   UnknownChipId = 5,  // 0xD0 holds neither 0x58 nor 0x60
   InvalidAddress = 6, // not 0x76 or 0x77, no bus traffic at all
+  // par_t1 or par_p1 reads 0x0000 or 0xFFFF, or the BME280 humidity block
+  // reads all 0x00 or all 0xFF. A blank NVM or a stuck bus, see stuck_word()
+  // in bosch_common.h.
+  InvalidCalibration = 7,
+  NvmCopying = 8, // im_update is set, read the calibration again later
 };
 
 [[nodiscard]] constexpr const char *
@@ -88,6 +93,10 @@ bme280_error_name(Bme280Error error) noexcept {
     return "unknown-chip-id";
   case Bme280Error::InvalidAddress:
     return "invalid-address";
+  case Bme280Error::InvalidCalibration:
+    return "invalid-calibration";
+  case Bme280Error::NvmCopying:
+    return "nvm-copying";
   }
   return "unknown";
 }
@@ -236,14 +245,17 @@ struct Bme280Temperature {
 };
 
 // One decoded measurement. A value is empty when its channel was skipped,
-// when the variant has no such channel or when the formula overflowed on a
-// corrupt calibration word. Pressure and humidity need a temperature. The raw
-// words are kept for diagnostics.
+// when the variant has no such channel, when the formula overflowed on a
+// corrupt calibration word or when it fell outside the range in
+// bosch_common.h. Pressure and humidity need a temperature, so a temperature
+// out of range empties all three. `out_of_range` is set when decode()
+// dropped a value for its range. The raw words are kept for diagnostics.
 struct Bme280Values {
   Bme280Raw raw{};
   std::optional<float> temperature_c;
   std::optional<float> pressure_hpa;
   std::optional<float> relative_humidity_percent;
+  bool out_of_range = false;
 };
 
 // The status register 0xF3 (BMP280 4.3.3, BME280 5.4.4).
@@ -285,6 +297,15 @@ public:
   static constexpr std::uint32_t kStartupMs = 2;
   // Humidity in Q22.10 never exceeds 100 %RH (BME280 4.2.3).
   static constexpr std::int64_t kHumidityQ22p10Max = 419430400;
+  // What decode() reports, the operating range of -40 to 85 °C and 300 to
+  // 1100 hPa (key features and operating conditions of both datasheets)
+  // widened by the margin in bosch_common.h.
+  static constexpr std::int32_t kMinTemperatureCentiC =
+      kBoschMinTemperatureCentiC;
+  static constexpr std::int32_t kMaxTemperatureCentiC =
+      kBoschMaxTemperatureCentiC;
+  static constexpr std::int32_t kMinPressurePa = kBoschMinPressurePa;
+  static constexpr std::int32_t kMaxPressurePa = kBoschMaxPressurePa1100;
 
   constexpr Bme280(const BoschIo &io, const Bme280Identity &identity) noexcept
       : io_(io), identity_(identity) {}
@@ -335,10 +356,18 @@ public:
     return Bme280Status{.raw = status[0]};
   }
 
-  // Reads 0x88 to 0xA1 and, on the BME280, 0xE1 to 0xE7. Read it once after
-  // im_update() is clear. The words never change.
+  // Reads the status register first and refuses with NvmCopying while
+  // im_update is set, because the trimming words are then being copied from
+  // the NVM (BMP280 4.3.3, BME280 5.4.4). Then reads 0x88 to 0xA1 and, on the
+  // BME280, 0xE1 to 0xE7. Read it once after start-up. The words never
+  // change.
   [[nodiscard]] std::expected<Bme280Calibration, Bme280Error>
   read_calibration() const noexcept {
+    const auto status = read_status();
+    if (!status)
+      return std::unexpected(status.error());
+    if (status->im_update())
+      return std::unexpected(Bme280Error::NvmCopying);
     std::array<std::uint8_t, kCalibration0Size> block0{};
     std::array<std::uint8_t, kCalibration1Size> block1{};
     if (const auto error = read_block(kRegCalibration0, block0))
@@ -457,8 +486,10 @@ public:
   }
 
   // `block0` is 0x88 to 0xA1. `block1` is 0xE1 to 0xE7 and is ignored on the
-  // BMP280, where 0xA0 and 0xA1 are reserved too.
-  [[nodiscard]] static constexpr Bme280Calibration
+  // BMP280, where 0xA0 and 0xA1 are reserved too. InvalidCalibration when
+  // par_t1 or par_p1 reads 0x0000 or 0xFFFF, which also covers a blank
+  // `block0`, or when the BME280 `block1` reads all 0x00 or all 0xFF.
+  [[nodiscard]] static constexpr std::expected<Bme280Calibration, Bme280Error>
   parse_calibration(Bme280Variant variant,
                     std::span<const std::uint8_t, kCalibration0Size> block0,
                     std::span<const std::uint8_t, kCalibration1Size> block1)
@@ -491,7 +522,11 @@ public:
       c.h5 = static_cast<std::int16_t>(bosch_detail::s8(block1[5]) * 16 +
                                        (block1[4] >> 4));
       c.h6 = bosch_detail::s8(block1[6]);
+      if (bosch_detail::blank_block(block1))
+        return std::unexpected(Bme280Error::InvalidCalibration);
     }
+    if (bosch_detail::stuck_word(c.t1) || bosch_detail::stuck_word(c.p1))
+      return std::unexpected(Bme280Error::InvalidCalibration);
     return c;
   }
 
@@ -605,10 +640,21 @@ public:
         compensate_temperature(calibration, raw.temperature);
     if (!temperature)
       return values;
+    if (temperature->centi_c < kMinTemperatureCentiC ||
+        temperature->centi_c > kMaxTemperatureCentiC) {
+      values.out_of_range = true;
+      return values;
+    }
     values.temperature_c = static_cast<float>(temperature->centi_c) / 100.0f;
     if (const auto pressure = compensate_pressure_q24_8(
-            calibration, temperature->t_fine, raw.pressure))
-      values.pressure_hpa = static_cast<float>(*pressure) / 25600.0f;
+            calibration, temperature->t_fine, raw.pressure)) {
+      // Q24.8 Pa, compared in the same unit.
+      if (*pressure < std::uint32_t{kMinPressurePa} * 256 ||
+          *pressure > std::uint32_t{kMaxPressurePa} * 256)
+        values.out_of_range = true;
+      else
+        values.pressure_hpa = static_cast<float>(*pressure) / 25600.0f;
+    }
     if (variant == Bme280Variant::Bme280)
       if (const auto humidity = compensate_humidity_q22_10(
               calibration, temperature->t_fine, raw.humidity))

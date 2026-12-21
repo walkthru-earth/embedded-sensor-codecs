@@ -67,7 +67,10 @@ enum class [[nodiscard]] Bmp3xxError : std::uint8_t {
   WriteFailed = 4,    // a write got a NACK or a bus error
   UnknownChipId = 5,  // 0x00 holds neither 0x50 nor 0x60
   InvalidAddress = 6, // not 0x76 or 0x77, no bus traffic at all
-  OdrTooFast = 7,     // normal mode period shorter than one conversion
+  OdrTooFast = 7,     // normal mode period not longer than one conversion
+  // par_t1 or par_t2 reads 0x0000 or 0xFFFF, a blank NVM or a stuck bus,
+  // see stuck_word() in bosch_common.h.
+  InvalidCalibration = 8,
 };
 
 [[nodiscard]] constexpr const char *
@@ -87,6 +90,8 @@ bmp3xx_error_name(Bmp3xxError error) noexcept {
     return "invalid-address";
   case Bmp3xxError::OdrTooFast:
     return "odr-too-fast";
+  case Bmp3xxError::InvalidCalibration:
+    return "invalid-calibration";
   }
   return "unknown";
 }
@@ -267,12 +272,15 @@ struct Bmp3xxRaw {
 };
 
 // One decoded measurement. A value is empty when the formula gives no finite
-// number. Pressure needs the temperature of the same burst. Drop a value
-// whose channel was disabled in PWR_CTRL, this decode cannot tell.
+// number or when it falls outside the range in bosch_common.h, which also
+// sets `out_of_range`. Pressure needs the temperature of the same burst, so
+// a temperature out of range empties both. Drop a value whose channel was
+// disabled in PWR_CTRL, this decode cannot tell.
 struct Bmp3xxValues {
   Bmp3xxRaw raw{};
   std::optional<float> temperature_c;
   std::optional<float> pressure_hpa;
+  bool out_of_range = false;
 };
 
 class Bmp3xx {
@@ -298,6 +306,17 @@ public:
   // por_detected in EVENT (BMP390 3.2), so wait at least this long and then
   // poll cmd_ready().
   static constexpr std::uint32_t kStartupMs = 2;
+  // What decode() reports, the operating range of -40 to 85 °C and 300 to
+  // 1250 hPa (key features and operating conditions of both datasheets)
+  // widened by the margin in bosch_common.h.
+  static constexpr float kMinTemperatureC =
+      static_cast<float>(kBoschMinTemperatureCentiC) / 100.0f;
+  static constexpr float kMaxTemperatureC =
+      static_cast<float>(kBoschMaxTemperatureCentiC) / 100.0f;
+  static constexpr float kMinPressurePa =
+      static_cast<float>(kBoschMinPressurePa);
+  static constexpr float kMaxPressurePa =
+      static_cast<float>(kBoschMaxPressurePa1250);
 
   constexpr Bmp3xx(const BoschIo &io, const Bmp3xxIdentity &identity) noexcept
       : io_(io), identity_(identity) {}
@@ -398,14 +417,15 @@ public:
   // the mode. The BMP3xx datasheets give no order. This one follows the
   // BMP280 and BME280 (BME280 5.4.6), where writes to config in normal mode
   // may be ignored and writes in sleep mode are not. Normal mode is refused
-  // when the sampling period is shorter than one typical conversion, the
-  // highest rate BMP390 3.9.2 gives. The part may flag such a setting as
-  // conf_err (BMP390 4.3.3), which the datasheet does not spell out.
+  // unless the sampling period is longer than one typical conversion, see
+  // period_holds_conversion(). The part may flag such a setting as conf_err
+  // (BMP390 4.3.3), which the datasheet does not spell out.
   [[nodiscard]] std::expected<void, Bmp3xxError>
   configure(const Bmp3xxConfig &config, Bmp3xxMode mode) const noexcept {
     if (mode == Bmp3xxMode::Normal &&
-        sampling_period_us(config.odr) <
-            measurement_time_us(identity_.variant, config))
+        !period_holds_conversion(
+            sampling_period_us(config.odr),
+            measurement_time_us(identity_.variant, config)))
       return std::unexpected(Bmp3xxError::OdrTooFast);
     const auto target = encode(config, mode);
     const std::array<std::pair<std::uint8_t, std::uint8_t>, 5> writes{{
@@ -469,25 +489,41 @@ public:
     return kOdrBasePeriodUs << (code > 17 ? 17 : code);
   }
 
+  // A normal mode period holds a conversion only when it is strictly longer.
+  // BMP390 3.9.2 gives the highest rate as the inverse of the conversion
+  // time, and the Bosch Sensor API refuses a period equal to the conversion
+  // time too, accepting only "meas_t < odr_duration" (bmp3.c lines 2130 to
+  // 2146 at commit db4cf8e). With the current constants no period equals a
+  // conversion time, so this is the boundary the tests pin.
+  [[nodiscard]] static constexpr bool
+  period_holds_conversion(std::uint32_t period_us,
+                          std::uint32_t conversion_us) noexcept {
+    return conversion_us < period_us;
+  }
+
   // The fastest odr_sel whose period holds one typical conversion, the
-  // ceil(log2(200 Hz / f_max)) of BMP390 3.9.2.
+  // ceil(log2(200 Hz / f_max)) of BMP390 3.9.2, with the strict boundary of
+  // period_holds_conversion().
   [[nodiscard]] static constexpr Bmp3xxOdr
   fastest_odr(Bmp3xxVariant variant, const Bmp3xxConfig &config) noexcept {
     const auto time = measurement_time_us(variant, config);
     std::uint8_t code = 0;
-    while (code < 17 && (kOdrBasePeriodUs << code) < time)
+    while (code < 17 &&
+           !period_holds_conversion(kOdrBasePeriodUs << code, time))
       ++code;
     return static_cast<Bmp3xxOdr>(code);
   }
 
-  // `block` is 0x31 to 0x45. Index = address - 0x31.
-  [[nodiscard]] static constexpr Bmp3xxCalibration
+  // `block` is 0x31 to 0x45. Index = address - 0x31. InvalidCalibration when
+  // NVM_PAR_T1 or NVM_PAR_T2 reads 0x0000 or 0xFFFF, which also covers a
+  // blank block.
+  [[nodiscard]] static constexpr std::expected<Bmp3xxCalibration, Bmp3xxError>
   parse_calibration(std::span<const std::uint8_t, kCalibrationSize> block)
       noexcept {
     using bosch_detail::s16_le;
     using bosch_detail::s8;
     using bosch_detail::u16_le;
-    return {
+    const Bmp3xxCalibration c{
         .t1 = u16_le(block[0], block[1]),
         .t2 = u16_le(block[2], block[3]),
         .t3 = s8(block[4]),
@@ -503,6 +539,9 @@ public:
         .p10 = s8(block[19]),
         .p11 = s8(block[20]),
     };
+    if (bosch_detail::stuck_word(c.t1) || bosch_detail::stuck_word(c.t2))
+      return std::unexpected(Bmp3xxError::InvalidCalibration);
+    return c;
   }
 
   // BMP388 9.1 and BMP390 8.4. PAR_T1 = NVM_PAR_T1 / 2^-8, PAR_T2 /
@@ -588,10 +627,18 @@ public:
     const float t_lin = compensate_temperature(coefficients, raw.temperature);
     if (!finite(t_lin))
       return values;
+    if (t_lin < kMinTemperatureC || t_lin > kMaxTemperatureC) {
+      values.out_of_range = true;
+      return values;
+    }
     values.temperature_c = t_lin;
     const float pressure =
         compensate_pressure(coefficients, t_lin, raw.pressure);
-    if (finite(pressure))
+    if (!finite(pressure))
+      return values;
+    if (pressure < kMinPressurePa || pressure > kMaxPressurePa)
+      values.out_of_range = true;
+    else
       values.pressure_hpa = pressure / 100.0f;
     return values;
   }
