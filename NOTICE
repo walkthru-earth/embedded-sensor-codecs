@@ -14,4 +14,6 @@ Third-Party Software Notices
 This repository contains no third-party source code. Every file is original
 Walkthru.Earth work, written from the public sensor datasheets listed in
 THIRD_PARTY_NOTICES.md. No code from Sensirion, Plantower, Lite-On, Analog
-Devices, M5Stack or any driver library is copied.
+Devices, M5Stack, ScioSense, Senseair, Winsen, TE Connectivity, Silicon Labs,
+Texas Instruments, Aosong, Bosch Sensortec, Microchip, Awinic,
+STMicroelectronics, NXP or any driver library is copied.
