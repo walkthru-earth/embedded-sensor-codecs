@@ -125,7 +125,8 @@ a row in `THIRD_PARTY_NOTICES.md` and `NOTICE`, and `license` in
    fails when they or the newest `CHANGELOG.md` heading disagree.
 2. In `CHANGELOG.md`, replace `Unreleased` in the section heading with the
    release date as `YYYY-MM-DD`, drop the "Not tagged yet" line, and point
-   the link at the tag. Remove the HTML comment above the section.
+   the link at the compare view from the previous tag to the new one, as
+   Keep a Changelog does. Remove the HTML comment above the section.
 3. Merge to `main` through a pull request with green CI.
 4. Only the owner tags `vX.Y.Z` on that merge commit, with the same version
    as step 1, and creates the GitHub release. Agents never tag, release or

@@ -34,8 +34,8 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/ltr553.h` | `firmware/common/sensors/src/os_ltr553.h` | `a02cb8e` (2026-09-08) | Lite-On LTR-553ALS-WA datasheet Rev 1.0 |
 | `include/embedded_sensor_codecs/max17048.h` | `firmware/common/sensors/src/os_max17048.h` | `d2a840c` (2026-10-16) | Analog Devices MAX17048/MAX17049 datasheet |
 | `include/embedded_sensor_codecs/module.h` | parts of `firmware/common/logger/src/os_sensor_module.h` | `9478602` (2026-10-26) | OpenSensor plugin contract, no external source |
-| `include/embedded_sensor_codecs/sensirion_crc.h` | none, written here for 1.1.0. The CRC moved out of `sen6x.h` | | Sensirion SPS30 datasheet version 2.0 section 6.2 and SEN6x datasheet version 1.0 section 4.6 |
-| `include/embedded_sensor_codecs/sps30.h`, `tests/test_sps30.cpp` | none, written here for 1.1.0 | | Sensirion SPS30 datasheet version 2.0 (June 2023), sections 1, 2, 4 and 6. No Sensirion driver code |
+| `include/embedded_sensor_codecs/sensirion_crc.h` | none, written here for 1.2.0. The CRC moved out of `sen6x.h` | | Sensirion SPS30 datasheet version 2.0 section 6.2 and SEN6x datasheet version 1.0 section 4.6 |
+| `include/embedded_sensor_codecs/sps30.h`, `tests/test_sps30.cpp` | none, written here for 1.2.0 | | Sensirion SPS30 datasheet version 2.0 (June 2023), sections 1, 2, 4 and 6. No Sensirion driver code |
 | The SEN6x family part of `sen6x.h` (`Sen6xVariant`, `Sen6xField`, `Sen6xLayout`, `kLayouts`, `identify()`, `assume_variant()`, command gating, `read_values()`, `read_raw_values()`, the SHT heater, the CO2 factory reset, `stop_after_warm_reboot()` and the per variant status masks), `tests/test_sen6x_family.cpp` | none, written here | | Sensirion SEN6x datasheet version 1.0 (October 2026), sections 1, 4.3, 4.8 and tables 27, 29, 31 to 36, 43, 45, 48, 51, 52 and 60. No Sensirion driver code |
 | `include/embedded_sensor_codecs/sen5x.h`, `tests/test_sen5x.cpp` | none, written here for 1.2.0 | | Sensirion SEN5x datasheet version 2 (March 2022), sections 1 to 6, the application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals" (dates in the Datasheets table below), and the command comments of Sensirion's embedded-i2c-sen5x driver (commit 890335056283, 2025-11-05) for the member list of each command, the unknown values and the waits. No Sensirion driver code is copied |
 | `include/embedded_sensor_codecs/sensirion_0x69.h`, `tests/test_sensirion_0x69.cpp`, `tests/fake_sensirion_bus.h` | none, written here for 1.2.0 | | Sensirion SEN5x datasheet version 2 section 6 and SPS30 datasheet version 2.0 section 6, Bosch BMI270 datasheet revision 1.6 (March 2026) sections 5 and 6.5 for the address note |
@@ -55,8 +55,8 @@ file shows no import from another project, and the firmware
 | `include/embedded_sensor_codecs/climate_common.h`, `climate_identify.h`, `tests/test_climate_identify.cpp`, `tests/climate_fake_bus.h` | none, written here for 1.2.0 | | The datasheets above, TI INA219 datasheet SBOS448G and the Bosch BMP581 and BMP585 datasheets for the parts that share the addresses |
 | `Ltr553::identify()`, `Ltr553Identity`, `Ltr553Error::UnknownRevision`, the public id constants and `Ltr553::kAddresses` in `ltr553.h` | none, written here for 1.2.0 | | Lite-On LTR-553ALS-WA datasheet Rev 1.0 (PART_ID and MANUFAC_ID) and LTR-559ALS-01 datasheet Rev B for the shared id bytes |
 | `Max17048::kAddresses` in `max17048.h` | none, written here for 1.2.0 | | Analog Devices MAX17048/MAX17049 datasheet 19-6171 Rev 7, Slave Address |
-| `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.1.0 | | OpenSensor plugin contract, no external source |
-| `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here for 1.2.0 | | The Bosch Sensortec datasheets listed below, the TI TCA9548A datasheet and the Sensirion SHT4x datasheet. Register widths and the BME68x variant id values were read from the Bosch BME68x Sensor API as facts. No Bosch driver code and no BSEC |
+| `Rename`, the rename `resolve()` overloads and `slots_disjoint()` in `module.h` | none, written here for 1.2.0 | | OpenSensor plugin contract, no external source |
+| `include/embedded_sensor_codecs/bosch_common.h`, `bme280.h`, `bme68x.h`, `bmp3xx.h`, `bmp5xx.h`, `bosch_identify.h`, `tests/bosch_fake_bus.h`, `tests/test_bme280.cpp`, `tests/test_bme68x.cpp`, `tests/test_bmp3xx.cpp`, `tests/test_bmp5xx.cpp`, `tests/test_bosch_identify.cpp` | none, written here for 1.2.0 | | The Bosch Sensortec datasheets listed below, the TI TCA9548A datasheet and the Sensirion SHT4x datasheet. Register widths, the BME68x variant id values and the Sensor API behaviours named in the Bosch section below were read from the Bosch Sensor APIs as facts, and test vectors were checked against them. No Bosch driver code and no BSEC |
 | `include/embedded_sensor_codecs/i2c_scan.h`, `tests/test_i2c_scan.cpp` | none, written here for 1.2.0 | | The family headers of this library and the datasheets they cite, and the SMBus specification version 3.3 section 6.5.1 for the Quick Command note. No vendor or library code |
 | `include/embedded_sensor_codecs/version.h`, `tests/`, `examples/`, build files and docs | written for this repository, tests ported from the firmware `tools/test_*.cpp` | | |
 
@@ -90,12 +90,26 @@ only, so its license does not apply here.
 
 ## Bosch's own drivers and BSEC
 
-Bosch Sensortec publishes C drivers for these parts under BSD-3-Clause,
-among them the BME68x Sensor API v4.4.8
-([boschsensortec/BME68x_SensorAPI](https://github.com/boschsensortec/BME68x_SensorAPI)).
+Bosch Sensortec publishes C drivers for these parts under BSD-3-Clause.
+Three are cited here.
+
+| Driver | Version read |
+| :--- | :--- |
+| [boschsensortec/BME280_SensorAPI](https://github.com/boschsensortec/BME280_SensorAPI) | commit `c90d419492e26dd95586598a794e65eb2760753a` (2024-11-05, 8 commits after `bme280_v3.5.1`) |
+| [boschsensortec/BME68x_SensorAPI](https://github.com/boschsensortec/BME68x_SensorAPI) | v4.4.8, commit `80ea120` |
+| [boschsensortec/BMP3_SensorAPI](https://github.com/boschsensortec/BMP3_SensorAPI) | `bmp3_v2.0.6`, commit `db4cf8e` |
+
 The Bosch headers here are a separate C++ implementation written from the
 datasheets and take no code from any Bosch driver, so the BSD-3-Clause terms
-do not apply here. Two facts come from the BME68x Sensor API because the
+do not apply here. The headers cite these drivers by file and line for how
+they behave, as facts. `bme280.c` and `bmp3.c` clamp temperature and
+pressure to the operating range, `bme68x.c` caps the heater target at
+400 °C and divides by 1000 in its integer heater formula, `bmp3.c` refuses
+a normal mode period that is not longer than one conversion, and the int32
+cube term of the `bme68x.c` pressure formula overflows from about
+1065 hPa with the trim words of `tests/test_bme68x.cpp`. The tests compiled these drivers in a scratch harness, which is
+not part of this repository, to check their dig_H3, par_h3, PAR_P4,
+pressure branch and overflow vectors. Two facts come from the BME68x Sensor API because the
 datasheets do not state them. The signedness of each BME68x calibration
 word is the type of its `bme68x_calib` member. For `variant_id` at 0xF0,
 `bme68x_defs.h` names 0x00 `BME68X_VARIANT_GAS_LOW` and 0x01
