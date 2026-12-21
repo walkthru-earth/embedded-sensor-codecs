@@ -41,7 +41,7 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `sgp4x.h` | Sensirion SGP40, SGP41 | I2C driver for raw VOC ticks (SGP40) and raw VOC and NOx ticks (SGP41) with humidity and temperature compensation inputs, SGP41 conditioning, self test, heater off and the 48-bit serial number. The VOC and NOx Index are out of scope, see below |
 | `sfa30.h` | Sensirion SFA30 | Formaldehyde, humidity and temperature over I2C, and over UART with SHDLC frame encoders and a streaming parser with checksum and framing counters. Device marking as identity |
 | `ens160.h` | ScioSense ENS160 | I2C register driver at 0x52 or 0x53 for the UBA AQI, TVOC and eCO2 with the status and validity flags, compensation inputs and readback, raw resistances, operating mode and firmware version |
-| `scd4x.h` | Sensirion SCD40, SCD41, SCD43 | I2C driver with each command's execution time. `prepare_after_warm_boot()` brings a sensor left measuring or asleep back to idle, `identify()` reads the serial number and the member from get_sensor_variant, CO2, temperature and humidity decode, data ready, periodic, low power and single shot modes, ambient pressure, altitude, self calibration on or off, and forced recalibration |
+| `scd4x.h` | Sensirion SCD40, SCD41, SCD43 | I2C driver with each command's execution time. `prepare_after_warm_boot()` brings a sensor left measuring or asleep back to idle, `identify()` reads the serial number and the member from get_sensor_variant, CO2, temperature and humidity decode, data ready, periodic, low power and single shot modes, ambient pressure, altitude, self calibration on or off, and forced recalibration. `identify()` or `assume_variant()` sets the member, and the single shot commands return `NotSupported` with no bus traffic for an SCD40 or before either call |
 | `scd30.h` | Sensirion SCD30 | I2C driver. `identify()` reads the firmware version, float decode with a non-finite value left empty, data ready, continuous measurement with pressure compensation, interval, altitude, temperature offset, self calibration and forced recalibration. The SCD30 needs I2C clock stretching up to 150 ms and no repeated start, see below |
 | `senseair_s8.h` | Senseair S8 | Modbus RTU request encoders with the CRC-16, a streaming reply parser that checks the CRC and finds frames by content, `identify()` from input registers 26 to 31, meter status, CO2, background and zero calibration and the ABC period. Reads are limited to 6 registers at build time |
 | `mhz19.h` | Winsen MH-Z19B, MH-Z19C | 9-byte request encoders for each command the member's manual documents, refused at build time for the other member, and a streaming parser for the CO2 reply with its checksum. The protocol cannot name the member, so `identify()` returns `NotIdentifiable` |
@@ -343,7 +343,9 @@ Each `identify()` comment says what its transactions do to other parts that use 
 
 The SCD4x and SCD30 take the same callbacks, with `Scd4xIo` and `Scd30Io`. Call `identify()` while the sensor is idle, before any measurement starts.
 
-An SCD4x keeps its mode while it stays powered. After an OTA, watchdog or panic reboot of your MCU it may still be measuring, and an SCD41 or SCD43 may be asleep after `power_down`. In both states the sensor refuses the identify commands, most likely with a NACK, which looks like an empty address. So at every boot call `prepare_after_warm_boot()` first. It sends `wake_up` and then `stop_periodic_measurement`, ignores their NACKs and waits 530 ms. It changes the mode only, never a setting. Pass `false` to skip `wake_up` on a sensor that never sleeps, an SCD40 for example.
+An SCD4x keeps its mode while it stays powered. After an OTA, watchdog or panic reboot of your MCU it may still be measuring, and an SCD41 or SCD43 may be asleep after `power_down`. In both states the sensor refuses the identify commands, most likely with a NACK, which looks like an empty address. So at every boot call `prepare_after_warm_boot()` first. It sends `wake_up` and then `stop_periodic_measurement`, ignores their NACKs and waits 530 ms. It changes the mode only, never a setting. Pass `false` to skip `wake_up` on a sensor that never sleeps, an SCD40 for example. Once an SCD40 is identified or assumed it skips `wake_up` by itself.
+
+Datasheet table 9 lists the single shot commands for the SCD41 and SCD43 only. The driver keeps the member that `identify()` or `assume_variant()` found, and `measure_single_shot()` and `measure_single_shot_rht_only()` return `Scd4xError::NotSupported` with no bus traffic for an SCD40 and before either call. A failed `identify()` forgets the member. A board whose sensor does not answer `get_sensor_variant` but knows it fitted an SCD41 calls `co2.assume_variant(esc::Scd4xVariant::Scd41)`.
 
 ```cpp
 #include <embedded_sensor_codecs/scd4x.h>
@@ -413,7 +415,7 @@ void find_climate_sensor() {
 }
 ```
 
-A part names only its family. SHT40, SHT41, SHT43 and SHT45 answer alike, as do SHT30, SHT31 and SHT35, the SHT2x parts and the HTU21D, and the HDC1080 and HDC1050. The Si70xx parts name themselves in their electronic id. The AHT10, AHT20 and AHT21 have no id at all, so `Aht2x::identify()` returns `NotIdentifiable` when something answers 0x38. A scan cannot find an AHT by itself, so the board must declare it explicitly with its variant. A register-addressed part at 0x40, such as an ES7210 audio codec, would take the first write of `identify_0x40()` as a write to its register 0xFC.
+A part names only its family. SHT40, SHT41, SHT43 and SHT45 answer alike, as do SHT30, SHT31 and SHT35, the SHT2x parts and the HTU21D, and the HDC1080 and HDC1050. The Si70xx parts name themselves in their electronic id. The AHT10, AHT20 and AHT21 have no id at all, so `Aht2x::identify()` returns `NotIdentifiable` when something answers 0x38. A scan cannot find an AHT by itself, so the board must declare it explicitly with its variant. A register-addressed part at 0x40, such as an ES7210 audio codec, would take the first write of `identify_0x40()` as a write to its register 0xFC. The SHT2x CRC starts at 0x00, so an electronic id of all zero bytes passes every CRC. `Sht2x::identify()` refuses it as `ZeroId`, since it is what a bus with SDA held low returns, and `identify_0x40()` reports `Unrecognized`.
 
 ### A Bosch sensor over your I2C
 
@@ -580,7 +582,7 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Sgp4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `VariantUndeclared`, `Unsupported`, `OutOfRange`, `UnexpectedReply` |
 | `Sfa30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `BadText`, `WrongCommand`, `DeviceError`, `NoData`, `BadLength`, `WrongAddress` |
 | `Ens160Error` | `IoUnset`, `ReadFailed`, `WriteFailed`, `UnknownPartId`, `BadAddress`, `OutOfRange`, `NotReady` |
-| `Scd4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `OutOfRange`, `UnknownVariant`, `VariantUnavailable`, `FrcFailed` |
+| `Scd4xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `OutOfRange`, `UnknownVariant`, `VariantUnavailable`, `FrcFailed`, `NotSupported` |
 | `Scd30Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `OutOfRange` |
 | `SenseairS8Error` | `Exception`, `UnexpectedReply`, `OutOfRange` |
 | `Mhz19Error` | `NotIdentifiable`, `OutOfRange` |
@@ -588,7 +590,7 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Max17048Error` | `ReadFailed`, `WriteFailed`, `WriteUnset`, `VerifyFailed` |
 | `Sht4xError` | `IoUnset`, `BadAddress`, `WriteNack`, `ReadNack`, `Crc`, `Unstable` |
 | `Sht3xError` | `IoUnset`, `BadAddress`, `WriteNack`, `ReadNack`, `Crc`, `Unstable` |
-| `Sht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `WrongQuantity`, `NotSupported`, `BadArgument`, `Unrecognized`, `BadAddress` |
+| `Sht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `WrongQuantity`, `NotSupported`, `BadArgument`, `Unrecognized`, `BadAddress`, `ZeroId` |
 | `Hdc1080Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Unrecognized` |
 | `Aht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `Busy`, `Uncalibrated`, `NotIdentifiable`, `NotSupported` |
 | `ClimateIdentifyError` | `IoUnset`, `NoDevice`, `Unrecognized` |

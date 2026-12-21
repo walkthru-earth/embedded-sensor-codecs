@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <expected>
 #include <span>
 #include <utility>
 #include <vector>
@@ -36,6 +37,7 @@ static_assert(
     codecs::scd4x_capabilities(Scd4xVariant::Scd40).specified_max_ppm == 2000);
 static_assert(Scd4x::kAddresses[0] == 0x62);
 static_assert(Scd4x::kWakeUp.id == 0x36F6 && Scd4x::kWakeUp.execution_ms == 30);
+static_assert(static_cast<int>(Scd4xError::NotSupported) == 9);
 
 // Datasheet word examples with their CRC.
 constexpr std::array<std::uint8_t, 3> kCo2Word{0x01, 0xF4, 0x33};
@@ -401,6 +403,7 @@ void corrupt_measurement() {
 void single_shot() {
   FakeBus bus;
   Scd4x sensor(bus.io());
+  CHECK(sensor.assume_variant(Scd4xVariant::Scd41).has_value());
   CHECK(sensor.measure_single_shot().has_value());
   CHECK(sensor.measure_single_shot_rht_only().has_value());
   bus.replies.push_back({0x00, 0x00, 0x81, 0x66, 0x67, 0xA2, 0x5E, 0xB9, 0x3C});
@@ -410,6 +413,113 @@ void single_shot() {
   CHECK((bus.writes[0] == Bytes{0x21, 0x9D}));
   CHECK((bus.writes[1] == Bytes{0x21, 0x96}));
   CHECK((bus.delays == std::vector<std::uint32_t>{5000, 50, 1}));
+}
+
+template <class T>
+bool fails_with(const std::expected<T, Scd4xError> &result, Scd4xError error) {
+  return !result.has_value() && result.error() == error;
+}
+
+// Table 9 lists the single shot group for the SCD41 and SCD43 only. An
+// SCD40, or a sensor whose variant is not known, gets NotSupported and no
+// bus traffic.
+void single_shot_gated_by_variant() {
+  {
+    // Before any identification.
+    FakeBus bus;
+    Scd4x sensor(bus.io());
+    CHECK(!sensor.variant().has_value());
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::NotSupported));
+    CHECK(fails_with(sensor.measure_single_shot_rht_only(),
+                     Scd4xError::NotSupported));
+    CHECK(bus.writes.empty() && bus.delays.empty());
+    // The commands every member lists stay open.
+    CHECK(sensor.start_periodic_measurement().has_value());
+    CHECK(bus.writes.size() == 1);
+  }
+  {
+    // An identified SCD40.
+    FakeBus bus;
+    Scd4x sensor(bus.io());
+    bus.replies.push_back(kSerialReply);
+    bus.replies.push_back({0x04, 0x40, 0x3F});
+    CHECK(sensor.identify().has_value());
+    CHECK(sensor.variant() == Scd4xVariant::Scd40);
+    const auto before = bus.writes.size();
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::NotSupported));
+    CHECK(fails_with(sensor.measure_single_shot_rht_only(),
+                     Scd4xError::NotSupported));
+    CHECK(bus.writes.size() == before);
+    // prepare_after_warm_boot() no longer sends wake_up to a known SCD40.
+    bus.writes.clear();
+    bus.delays.clear();
+    CHECK(sensor.prepare_after_warm_boot().has_value());
+    CHECK((bus.writes == std::vector<Bytes>{{0x3F, 0x86}}));
+    CHECK((bus.delays == std::vector<std::uint32_t>{500}));
+  }
+  {
+    // An identified SCD43, and an SCD41 that keeps wake_up.
+    for (const auto &[reply, variant] :
+         std::array<std::pair<Bytes, Scd4xVariant>, 2>{{
+             {{0x54, 0x41, 0xE9}, Scd4xVariant::Scd43},
+             {{0x14, 0x40, 0x51}, Scd4xVariant::Scd41},
+         }}) {
+      FakeBus bus;
+      Scd4x sensor(bus.io());
+      bus.replies.push_back(kSerialReply);
+      bus.replies.push_back(reply);
+      CHECK(sensor.identify().has_value());
+      CHECK(sensor.variant() == variant);
+      bus.writes.clear();
+      CHECK(sensor.measure_single_shot_rht_only().has_value());
+      CHECK(sensor.prepare_after_warm_boot().has_value());
+      CHECK((bus.writes ==
+             std::vector<Bytes>{{0x21, 0x96}, {0x36, 0xF6}, {0x3F, 0x86}}));
+    }
+  }
+  {
+    // assume_variant gates like identify, refuses a number outside the enum
+    // and changes nothing then.
+    FakeBus bus;
+    Scd4x sensor(bus.io());
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd40).has_value());
+    CHECK(fails_with(sensor.assume_variant(static_cast<Scd4xVariant>(0)),
+                     Scd4xError::OutOfRange));
+    CHECK(fails_with(sensor.assume_variant(static_cast<Scd4xVariant>(4)),
+                     Scd4xError::OutOfRange));
+    CHECK(sensor.variant() == Scd4xVariant::Scd40);
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::NotSupported));
+    CHECK(bus.writes.empty());
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd43).has_value());
+    CHECK(sensor.measure_single_shot().has_value());
+    CHECK((bus.writes == std::vector<Bytes>{{0x21, 0x9D}}));
+  }
+  {
+    // A failed identify() forgets an earlier variant.
+    FakeBus bus;
+    Scd4x sensor(bus.io());
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd41).has_value());
+    bus.replies.push_back(kSerialReply);
+    CHECK(fails_with(sensor.identify(), Scd4xError::VariantUnavailable));
+    CHECK(!sensor.variant().has_value());
+    bus.writes.clear();
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::NotSupported));
+    CHECK(bus.writes.empty());
+  }
+  {
+    // NotSupported comes before IoUnset, as in Sen6x. With no callbacks a
+    // driver without a single shot member gets NotSupported, and one with
+    // an SCD41 gets IoUnset.
+    Scd4x sensor(Scd4xIo{});
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::NotSupported));
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd40).has_value());
+    CHECK(fails_with(sensor.measure_single_shot_rht_only(),
+                     Scd4xError::NotSupported));
+    CHECK(sensor.assume_variant(Scd4xVariant::Scd41).has_value());
+    CHECK(fails_with(sensor.measure_single_shot(), Scd4xError::IoUnset));
+    CHECK(
+        fails_with(sensor.measure_single_shot_rht_only(), Scd4xError::IoUnset));
+  }
 }
 
 void compensation_and_calibration() {
@@ -448,10 +558,10 @@ void compensation_and_calibration() {
 }
 
 void error_names() {
-  for (int i = 1; i <= 8; ++i)
+  for (int i = 1; i <= 9; ++i)
     CHECK(std::strcmp(codecs::scd4x_error_name(static_cast<Scd4xError>(i)),
                       "unknown") != 0);
-  CHECK(std::strcmp(codecs::scd4x_error_name(static_cast<Scd4xError>(9)),
+  CHECK(std::strcmp(codecs::scd4x_error_name(static_cast<Scd4xError>(10)),
                     "unknown") == 0);
 }
 
@@ -464,6 +574,7 @@ int main() {
   periodic_measurement();
   corrupt_measurement();
   single_shot();
+  single_shot_gated_by_variant();
   compensation_and_calibration();
   error_names();
   return 0;

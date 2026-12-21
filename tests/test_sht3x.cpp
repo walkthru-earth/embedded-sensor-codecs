@@ -52,6 +52,29 @@ static_assert(Sht3x::periodic_command(Sht3xRate::Mps4, Sht3xRepeatability::High)
                   .id == 0x2334);
 static_assert(Sht3x::periodic_command(Sht3xRate::Mps10, Sht3xRepeatability::Low)
                   .id == 0x272A);
+// Every cell of datasheet table 10, rows 0.5, 1, 2, 4 and 10 mps, columns
+// high, medium and low repeatability.
+constexpr std::array<std::array<std::uint16_t, 3>, 5> kTable10{{
+    {0x2032, 0x2024, 0x202F},
+    {0x2130, 0x2126, 0x212D},
+    {0x2236, 0x2220, 0x222B},
+    {0x2334, 0x2322, 0x2329},
+    {0x2737, 0x2721, 0x272A},
+}};
+static_assert([] {
+  constexpr std::array<Sht3xRate, 5> kRates{Sht3xRate::Mps0p5, Sht3xRate::Mps1,
+                                            Sht3xRate::Mps2, Sht3xRate::Mps4,
+                                            Sht3xRate::Mps10};
+  constexpr std::array<Sht3xRepeatability, 3> kRepeatabilities{
+      Sht3xRepeatability::High, Sht3xRepeatability::Medium,
+      Sht3xRepeatability::Low};
+  for (std::size_t r = 0; r < kRates.size(); ++r)
+    for (std::size_t c = 0; c < kRepeatabilities.size(); ++c)
+      if (Sht3x::periodic_command(kRates[r], kRepeatabilities[c]).id !=
+          kTable10[r][c])
+        return false;
+  return true;
+}());
 static_assert(Sht3x::kHeaterEnable == 0x306D &&
               Sht3x::kHeaterDisable == 0x3066);
 

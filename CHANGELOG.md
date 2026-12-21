@@ -80,6 +80,9 @@ All notable changes to this project are listed here. The format follows
   reads the serial number and the member from get_sensor_variant.
   `prepare_after_warm_boot()` brings a sensor left measuring or asleep back
   to idle first.
+- `Scd4x::assume_variant()` and `Scd4x::variant()`. The driver keeps the
+  member that `identify()` or `assume_variant()` found, as `Sen6x` does,
+  and a failed `identify()` forgets it.
 - `scd30.h`, a Sensirion SCD30 I2C driver with float decode. The SCD30
   needs I2C clock stretching up to 150 ms and no repeated start.
 - `senseair_s8.h`, Senseair S8 Modbus RTU request encoders, a streaming
@@ -157,6 +160,16 @@ All notable changes to this project are listed here. The format follows
   gains `UnknownVariant` (9) and `NotSupported` (10), and `Ltr553Error`
   gains `UnknownRevision` (5). A switch over one of them needs the new
   case.
+- New error values `Scd4xError::NotSupported` (9) and `Sht2xError::ZeroId`
+  (10). A switch over either needs the new case.
+- `Scd4x::measure_single_shot()` and `measure_single_shot_rht_only()`
+  return `Scd4xError::NotSupported` with no bus traffic for an SCD40 and
+  for a driver that has not identified or assumed a member yet. Datasheet
+  version 1.7 table 9 lists the single shot group for the SCD41 and SCD43
+  only. A caller who sent single shot commands without `identify()` must
+  now call `identify()` or `assume_variant()` first.
+  `prepare_after_warm_boot()` no longer sends `wake_up` once an SCD40 is
+  known.
 - The SEN6x 24 s CO2 conditioning window applies only to SEN63C, SEN69C
   and a sensor whose variant is not known, as datasheet 4.8.1 says. Callers
   that never identify see no change.
@@ -191,6 +204,21 @@ All notable changes to this project are listed here. The format follows
 - `sen6x.h` built with GCC 16 at -O3 with ASan and UBSan raised
   -Wmaybe-uninitialized on two empty `std::optional` members. They are now
   plain value-initialized fields, with no change in behaviour or API.
+- `Sht2x::identify()` and `identify_0x40()` read an electronic id of 14
+  zero bytes, which passes every CRC with init 0x00, as an SHT2x with
+  serial 0. `Sht2x::identify()` now returns `ZeroId` and `identify_0x40()`
+  returns `Unrecognized`. The `climate_identify.h` note on an INA219 at 0x40
+  now says what is proven and what is not.
+- `Sht4x::kSerialWaitMs` is 10 ms, up from 1 ms. The datasheet gives no
+  time for 0x89, and Sensirion's embedded-i2c-sht4x and Adafruit_SHT4x both
+  wait 10 ms.
+- The `Sht2x::temperature_c()` comment says that a Si70xx zero word decodes
+  as -46.85 C and how `measure()` still catches a bus held low.
+- New tests pin the SFA30 UART buffer bound in a constant expression, every
+  cell of SHT3x table 10, the SCD30 data ready word 1, the ENS160 rounding
+  to the nearest step, and the 0x44 and 0x45 helpers when one family NACKs
+  and the other fails another way. Each was shown to fail with its guard
+  broken.
 
 ## [1.1.0] - 2026-12-18
 

@@ -290,6 +290,21 @@ void uart_stream_resynchronizes() {
   CHECK(parser.framing_failures() == 6);
 }
 
+// The same flood in a constant expression. A capacity check that let one
+// byte more in would write past the buffer, which is undefined behaviour,
+// and the compiler refuses undefined behaviour in a constant expression.
+// 261 bytes is one more than the 260 the buffer holds.
+constexpr bool flood_is_dropped(std::size_t bytes) {
+  Sfa30UartParser parser;
+  (void)parser.push(0x7E);
+  for (std::size_t i = 0; i < bytes; ++i)
+    (void)parser.push(0x20);
+  return parser.framing_failures() == 1;
+}
+static_assert(flood_is_dropped(261));
+static_assert(flood_is_dropped(300));
+static_assert(!flood_is_dropped(260));
+
 void uart_largest_frame() {
   // 255 data bytes, the most the length byte allows, round trips through
   // the encoder and the parser. A MISO frame has a state byte, so build one

@@ -116,6 +116,10 @@ enum class [[nodiscard]] Sht2xError : std::uint8_t {
   // Not 0x40 or 0x41, or 0x41 for a variant other than Si7013, no bus
   // traffic
   BadAddress = 9,
+  // identify() read 0x00 in all 14 electronic id bytes, data and CRC alike.
+  // With CRC init 0x00 such a reply passes every CRC, so it is refused
+  // before the CRC checks, see identify()
+  ZeroId = 10,
 };
 
 [[nodiscard]] constexpr const char *
@@ -139,6 +143,8 @@ sht2x_error_name(Sht2xError error) noexcept {
     return "unrecognized";
   case Sht2xError::BadAddress:
     return "bad-address";
+  case Sht2xError::ZeroId:
+    return "zero-id";
   }
   return "unknown";
 }
@@ -396,7 +402,13 @@ public:
   static constexpr std::uint8_t kCrcInit = 0x00;
 
   // Temperature, SHT21 datasheet 6.2 and Si7021-A20 5.1.2. The status bits
-  // are cleared first.
+  // are cleared first. Word 0x0000 gives -46.85 C. On a part without
+  // diagnostic words, a Si70xx or a known SHT2x member, that word decodes as
+  // a value, because no document read calls it invalid and refusing it
+  // could drop a real reading. A bus held low reads 0x00 0x00 0x00, whose
+  // CRC passes, and then the humidity read of measure() names temperature
+  // in its status bit and fails with WrongQuantity. A temperature read alone
+  // through measure_word() cannot tell, so check the humidity read too.
   [[nodiscard]] static constexpr float
   temperature_c(std::uint16_t word) noexcept {
     const auto ticks = static_cast<float>(word & 0xFFFCu);
@@ -548,7 +560,15 @@ public:
   // Unrecognized.
   //   1. write 0xFC 0xC9, read 6. A CRC that fits no reading gives
   //      Unrecognized.
-  //   2. write 0xFA 0x0F, read 8.
+  //   2. write 0xFA 0x0F, read 8. When all 14 bytes of both reads are 0x00
+  //      the result is ZeroId. The CRC is a CRC-8 with init 0x00, and the
+  //      CRC of any run of 0x00 bytes is 0x00, so an all-zero reply passes
+  //      every CRC of both accesses. It is what a bus with SDA held low, or
+  //      a part that ACKs and returns zeros, gives. A zero serial needs all
+  //      14 bytes to be 0x00, so refusing them refuses exactly a zero
+  //      serial. Neither the SHT2x eID note nor Si7021-A20 5.3 says a
+  //      serial of zero cannot occur, so this is a project rule. No other
+  //      id is ruled out by those documents.
   //   3. Only when SNB_3 names a Si70xx, write 0x84 0xB8 and read 1. A
   //      revision other than 0xFF or 0x20, or a NACK, gives Sht2xCompatible.
   // Nothing is configured. Step 3 exists because an SHT2x serial byte SNC_1
@@ -581,6 +601,8 @@ public:
     io.delay_ms(io.context, kIdWaitMs);
     if (!io.read(io.context, address, first))
       return std::unexpected(Sht2xError::ReadNack);
+    if (all_zero(first) && all_zero(second))
+      return std::unexpected(Sht2xError::ZeroId);
     if (!id_first_valid(first))
       return std::unexpected(Sht2xError::Unrecognized);
 
@@ -708,6 +730,15 @@ public:
   }
 
 private:
+  template <std::size_t N>
+  [[nodiscard]] static constexpr bool
+  all_zero(const std::array<std::uint8_t, N> &bytes) noexcept {
+    for (const std::uint8_t byte : bytes)
+      if (byte != 0)
+        return false;
+    return true;
+  }
+
   [[nodiscard]] std::expected<void, Sht2xError> ready() const noexcept {
     if (!climate_io_ready(io_))
       return std::unexpected(Sht2xError::IoUnset);
