@@ -107,9 +107,10 @@ static_assert(codecs::classify_bosch(0x76, 0x60, 0x60, std::nullopt).error() ==
 // The scan planner runs at compile time.
 // Every address has a hazard, so an empty board probes nothing.
 static_assert(codecs::plan_scan(codecs::ScanBoard{})->step_count == 0);
-static_assert(codecs::plan_scan(codecs::ScanBoard{
-                                    .absent = {codecs::ScanHazard::ByteRegisterPart}})
-                  ->step_count == 3);
+static_assert(
+    codecs::plan_scan(
+        codecs::ScanBoard{.absent = {codecs::ScanHazard::ByteRegisterPart}})
+        ->step_count == 3);
 
 int main() {
   codecs::plantower::Parser parser{codecs::plantower::Model::Pmsa003};

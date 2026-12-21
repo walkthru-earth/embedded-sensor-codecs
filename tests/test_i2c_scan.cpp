@@ -393,7 +393,8 @@ static_assert(enables(ScanHazard::Mcp4725Dac, 0x62, ScanFamily::Scd4x));
 static_assert(enables(ScanHazard::GpioExpander, 0x59, ScanFamily::Sgp4x));
 static_assert(enables(ScanHazard::UncheckedNeighbour, 0x52, ScanFamily::Ens160));
 static_assert(enables(ScanHazard::UncheckedNeighbour, 0x23, ScanFamily::Ltr553));
-static_assert(enables(ScanHazard::UncheckedNeighbour, 0x47, ScanFamily::Bmp5xx));
+static_assert(
+    enables(ScanHazard::UncheckedNeighbour, 0x47, ScanFamily::Bmp5xx));
 // The SFA30 needs both of its hazards ruled out, and so do the Bosch
 // families at 0x76 and 0x77.
 static_assert(!enables(ScanHazard::StLpsBarometer, 0x5D, ScanFamily::Sfa30));
@@ -1132,7 +1133,8 @@ void byte_register_part_hazard() {
   // 0x36 0x82, LED12_ON_L.
   CHECK(written(0x44, {ScanHazard::ByteRegisterPart}) ==
         (Write{{std::uint8_t{0x36}, std::uint8_t{0x82}}}));
-  CHECK(written(0x59, {ScanHazard::GpioExpander, ScanHazard::ByteRegisterPart}) ==
+  CHECK(written(0x59,
+                {ScanHazard::GpioExpander, ScanHazard::ByteRegisterPart}) ==
         (Write{{std::uint8_t{0x36}, std::uint8_t{0x82}}}));
   // The SCD4x serial read 0x36 0x82 writes LED12_ON_L too, and its reply
   // fails the CRC, so the variant read never goes out.

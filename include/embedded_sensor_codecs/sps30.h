@@ -431,8 +431,9 @@ public:
     const auto words = read_words<1>(kReadVersion);
     if (!words)
       return std::unexpected(words.error());
-    const Sps30Version read{.major = static_cast<std::uint8_t>((*words)[0] >> 8),
-                            .minor = static_cast<std::uint8_t>((*words)[0])};
+    const auto word = (*words)[0];
+    const Sps30Version read{.major = static_cast<std::uint8_t>(word >> 8),
+                            .minor = static_cast<std::uint8_t>(word)};
     firmware_ = read;
     firmware_known_ = true;
     return read;

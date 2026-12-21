@@ -490,11 +490,11 @@ public:
   // Datasheet table 12 for the ids and times. 6.1.5 asks for 20 ms between
   // Read Measured Values and the read header. The PM note gives 20 ms for
   // 0x0413, and "Available in: >0.7", which with byte 1 read as the minor
-  // version is 0.8 or later. The raw note gives no delay for 0x03D2. Waiting 20 ms there, as
-  // the Sensirion driver does, is a project heuristic. 0xD014, 0xD033 and
-  // 0xD304 wait the longer Sensirion driver times, also a project heuristic,
-  // see the top of this file. Only 0x0037 is limited to some members,
-  // figure 5 and the Sensirion driver.
+  // version is 0.8 or later. The raw note gives no delay for 0x03D2.
+  // Waiting 20 ms there, as the Sensirion driver does, is a project
+  // heuristic. 0xD014, 0xD033 and 0xD304 wait the longer Sensirion driver
+  // times, also a project heuristic, see the top of this file. Only 0x0037
+  // is limited to some members, figure 5 and the Sensirion driver.
   static constexpr Sen5xCommand kStartMeasurement{
       .id = 0x0021, .execution_ms = 50, .members = kSen5xAllMembers};
   static constexpr Sen5xCommand kStartRhtGasOnlyMeasurement{
@@ -779,8 +779,9 @@ public:
     const auto words = read_words<1>(kReadFirmwareVersion);
     if (!words)
       return std::unexpected(words.error());
-    const Sen5xVersion read{.major = static_cast<std::uint8_t>((*words)[0] >> 8),
-                            .minor = static_cast<std::uint8_t>((*words)[0])};
+    const auto word = (*words)[0];
+    const Sen5xVersion read{.major = static_cast<std::uint8_t>(word >> 8),
+                            .minor = static_cast<std::uint8_t>(word)};
     firmware_ = read;
     firmware_known_ = true;
     return read;

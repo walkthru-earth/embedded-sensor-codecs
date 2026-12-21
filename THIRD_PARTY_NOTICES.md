@@ -120,6 +120,7 @@ scale factors and timings. Facts are not copied code.
 | Sensirion SPS30 | SPS30 datasheet, version 2.0 (D1), June 2023 |
 | Sensirion SEN5x | SEN5x datasheet, version 2 (D1), March 2022. Application notes "Read Mass and Number Concentrations" and "How to read RH/T, VOC, and NOx raw signals". Neither page shows a date. The SEN55 product page lists them as 11/2022 and 03/2023, and their PDF metadata says 2022-02-23 and 2023-06-28. The raw note file name says v2 D1. Comments of `sen5x_i2c.h` and `sen5x_i2c.c` in github.com/Sensirion/embedded-i2c-sen5x at commit 890335056283b0efb51c921fc06a0c1626a19953 (2025-11-05), read for facts only |
 | Bosch BMI270 | BMI270 datasheet, revision 1.6, March 2026 (BST-BMI270-DS000-08), cited only for its 0x69 address and register write format |
+| QST QMI8658A | QMI8658A datasheet, document 13-52-25, Rev A, 20 June 2022, as published by Waveshare, https://files.waveshare.com/wiki/common/QMI8658A_Datasheet_Rev_A.pdf, cited only for its 0x6B address (section 1.6, table 3) and its register map (table 19) in the 0x6B note of `sen6x.h` |
 | Sensirion SGP40 | SGP40 datasheet, version 1.2, February 2022 |
 | Sensirion SGP41 | SGP41 datasheet, version 1.0, December 2021 |
 | Sensirion SFA30 | SFA30 datasheet, version 1.3 (D1), January 2025, and SFA30 I2C interface description, version 1.0 (D1), July 2022 |
