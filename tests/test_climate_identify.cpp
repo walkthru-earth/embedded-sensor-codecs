@@ -86,23 +86,23 @@ void sht4x_second() {
 void sht_pair_failures() {
   FakeBus empty;
   empty.absent = {0x44, 0x45, 0x46};
-  CHECK(codecs::identify_0x44(empty.io()).error() ==
-        ClimateIdentifyError::NoDevice);
+  CHECK(fails_with(codecs::identify_0x44(empty.io()),
+                   ClimateIdentifyError::NoDevice));
   CHECK(empty.writes.size() == 2);
-  CHECK(codecs::identify_0x45(empty.io()).error() ==
-        ClimateIdentifyError::NoDevice);
-  CHECK(codecs::identify_0x46(empty.io()).error() ==
-        ClimateIdentifyError::NoDevice);
+  CHECK(fails_with(codecs::identify_0x45(empty.io()),
+                   ClimateIdentifyError::NoDevice));
+  CHECK(fails_with(codecs::identify_0x46(empty.io()),
+                   ClimateIdentifyError::NoDevice));
 
   // Something ACKs and returns bytes that fit neither family.
   FakeBus noise;
   noise.reply(0x44, {1, 2, 3, 4, 5, 6});
   noise.reply(0x44, {1, 2, 3, 4, 5, 6});
-  CHECK(codecs::identify_0x44(noise.io()).error() ==
-        ClimateIdentifyError::Unrecognized);
+  CHECK(fails_with(codecs::identify_0x44(noise.io()),
+                   ClimateIdentifyError::Unrecognized));
   FakeBus quiet;
-  CHECK(codecs::identify_0x46(quiet.io()).error() ==
-        ClimateIdentifyError::Unrecognized);
+  CHECK(fails_with(codecs::identify_0x46(quiet.io()),
+                   ClimateIdentifyError::Unrecognized));
 
   // NoDevice needs both writes NACKed. One NACK with the other family
   // failing another way is Unrecognized.
@@ -134,10 +134,10 @@ void sht_pair_failures() {
     CHECK(bus.writes.size() == 2);
   }
 
-  CHECK(codecs::identify_0x44(codecs::ClimateIo{}).error() ==
-        ClimateIdentifyError::IoUnset);
-  CHECK(codecs::identify_0x46(codecs::ClimateIo{}).error() ==
-        ClimateIdentifyError::IoUnset);
+  CHECK(fails_with(codecs::identify_0x44(codecs::ClimateIo{}),
+                   ClimateIdentifyError::IoUnset));
+  CHECK(fails_with(codecs::identify_0x46(codecs::ClimateIo{}),
+                   ClimateIdentifyError::IoUnset));
 }
 
 void at_0x40() {
@@ -174,15 +174,15 @@ void at_0x40() {
   // Nothing at 0x40.
   FakeBus empty;
   empty.absent = {0x40};
-  CHECK(codecs::identify_0x40(empty.io()).error() ==
-        ClimateIdentifyError::NoDevice);
+  CHECK(fails_with(codecs::identify_0x40(empty.io()),
+                   ClimateIdentifyError::NoDevice));
   CHECK(empty.writes.size() == 2);
 
   // A part that ACKs 0xFC 0xC9 but answers garbage, such as an INA219.
   FakeBus ina;
   ina.reply(0x40, {0x39, 0x9F, 0x00, 0x00, 0x00, 0x00});
-  CHECK(codecs::identify_0x40(ina.io()).error() ==
-        ClimateIdentifyError::Unrecognized);
+  CHECK(fails_with(codecs::identify_0x40(ina.io()),
+                   ClimateIdentifyError::Unrecognized));
   CHECK(ina.writes.size() == 1); // no 0xFF, no 0xFE
 
   // A part that ACKs every write and reads 0x00. Every CRC with init 0x00
@@ -208,12 +208,12 @@ void at_0x40() {
   FakeBus other;
   other.nack_next_write();
   other.reply(0x40, {0x12, 0x34});
-  CHECK(codecs::identify_0x40(other.io()).error() ==
-        ClimateIdentifyError::Unrecognized);
+  CHECK(fails_with(codecs::identify_0x40(other.io()),
+                   ClimateIdentifyError::Unrecognized));
   CHECK(other.writes.size() == 2); // no 0xFE
 
-  CHECK(codecs::identify_0x40(codecs::ClimateIo{}).error() ==
-        ClimateIdentifyError::IoUnset);
+  CHECK(fails_with(codecs::identify_0x40(codecs::ClimateIo{}),
+                   ClimateIdentifyError::IoUnset));
 }
 
 } // namespace

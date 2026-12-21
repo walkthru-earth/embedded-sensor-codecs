@@ -342,8 +342,7 @@ void pinned_layouts() {
 // test_pms_answer.cpp covers the window itself.
 void command_answers() {
   plantower::Parser parser{plantower::Model::Pmsa003};
-  CHECK(!parser.identify().has_value() &&
-        parser.identify().error() == PmsError::NoFrame);
+  CHECK(fails_with(parser.identify(), PmsError::NoFrame));
   const auto answer = build({0xE400});
   CHECK(answer.size() == 8);
   parser.note_command_sent(plantower::encode_sleep());
@@ -361,7 +360,7 @@ void command_answers() {
     CHECK(!parser.push(byte).has_value());
   CHECK(parser.checksum_failures() == 1 && parser.command_answers() == 1);
   // An answer does not count as a frame for identify().
-  CHECK(parser.identify().error() == PmsError::NoFrame);
+  CHECK(fails_with(parser.identify(), PmsError::NoFrame));
   CHECK(feed(parser, frame32(5, 40, 9, 2, 0x9800)).has_value());
   CHECK(parser.identify().has_value());
 }
@@ -873,7 +872,7 @@ void auto_detects_pms5003t() {
           !result->has_temperature_humidity && result->firmware_version == 0);
   }
   CHECK(parser.evidence().state == PmsDetection::Unknown);
-  CHECK(parser.identify().error() == PmsError::Undetermined);
+  CHECK(fails_with(parser.identify(), PmsError::Undetermined));
   result = feed(parser, frame32(200, 40, 251, 634, 0x0700),
                 {.now_us = kSettled + 200, .wake_us = kWake, .reference = std::nullopt});
   CHECK(result.has_value() && result->variant == PmsVariant::Pms5003t);
@@ -903,7 +902,7 @@ void auto_without_context_never_locks() {
     result = feed(parser, frame32(pm, 40, 251, 634, 0x0700));
   CHECK(result.has_value() && !result->variant);
   CHECK(parser.evidence().distinct_updates == 0);
-  CHECK(parser.identify().error() == PmsError::Undetermined);
+  CHECK(fails_with(parser.identify(), PmsError::Undetermined));
 }
 
 // A six-bin sensor in clean air, told apart by a reference. Then a fault.
@@ -927,7 +926,7 @@ void auto_reference_and_fault() {
     result = feed(faulty, frame32(pm, 0, 1500, 5, 0x9800),
                   {.now_us = kSettled, .wake_us = kWake, .reference = std::nullopt});
   CHECK(faulty.evidence().state == PmsDetection::Fault);
-  CHECK(faulty.identify().error() == PmsError::Fault);
+  CHECK(fails_with(faulty.identify(), PmsError::Fault));
   CHECK(result.has_value() && !result->variant &&
         result->values.gt2p5um_per_dl == 0 && !result->values.gt5um_per_dl);
 }
@@ -946,7 +945,7 @@ void auto_resets() {
   CHECK(result.has_value() && !result->variant);
   CHECK(parser.evidence().distinct_updates == 1);
   parser.reset_detection();
-  CHECK(parser.identify().error() == PmsError::NoFrame);
+  CHECK(fails_with(parser.identify(), PmsError::NoFrame));
   CHECK(parser.evidence().distinct_updates == 0);
 }
 

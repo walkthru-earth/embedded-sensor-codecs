@@ -152,7 +152,7 @@ void identify_refuses_other_parts() {
     bus.registers[0x00] = 0xE5;
     bus.registers[0x01] = 0x00;
     Ens160 sensor(bus.io(), 0x53);
-    CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(fails_with(sensor.identify(), Ens160Error::UnknownPartId));
     CHECK((bus.reads ==
            std::vector<std::pair<std::uint8_t, std::size_t>>{{0x00, 1}}));
   }
@@ -161,7 +161,7 @@ void identify_refuses_other_parts() {
     FakeBus bus;
     bus.registers[0x01] = 0x02;
     Ens160 sensor(bus.io());
-    CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(fails_with(sensor.identify(), Ens160Error::UnknownPartId));
     CHECK(bus.reads.size() == 2);
   }
   {
@@ -169,7 +169,7 @@ void identify_refuses_other_parts() {
     FakeBus bus;
     bus.registers[0x00] = 0x61;
     Ens160 sensor(bus.io());
-    CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(fails_with(sensor.identify(), Ens160Error::UnknownPartId));
     CHECK(bus.reads.size() == 1);
   }
   {
@@ -178,7 +178,7 @@ void identify_refuses_other_parts() {
     bus.registers[0x00] = 0x01;
     bus.registers[0x01] = 0x60;
     Ens160 sensor(bus.io());
-    CHECK(sensor.identify().error() == Ens160Error::UnknownPartId);
+    CHECK(fails_with(sensor.identify(), Ens160Error::UnknownPartId));
     CHECK(bus.reads.size() == 1);
   }
   {
@@ -196,16 +196,16 @@ void identify_refuses_other_parts() {
       }
     } fail;
     Ens160 sensor(Ens160Io{.context = &fail, .read = FailSecond::read});
-    CHECK(sensor.identify().error() == Ens160Error::ReadFailed);
+    CHECK(fails_with(sensor.identify(), Ens160Error::ReadFailed));
     CHECK(fail.reads == 2);
   }
   {
     // An address outside kAddresses sends nothing.
     FakeBus bus;
     Ens160 sensor(bus.io(), 0x54);
-    CHECK(sensor.identify().error() == Ens160Error::BadAddress);
-    CHECK(sensor.set_opmode(Ens160Opmode::Standard).error() ==
-          Ens160Error::BadAddress);
+    CHECK(fails_with(sensor.identify(), Ens160Error::BadAddress));
+    CHECK(fails_with(sensor.set_opmode(Ens160Opmode::Standard),
+                     Ens160Error::BadAddress));
     CHECK(bus.reads.empty() && bus.writes.empty());
   }
 }
@@ -301,10 +301,10 @@ void compensation() {
   CHECK(used->raw[1] == 0x4A);
   // NaN never becomes an input.
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  CHECK(codecs::ens160_compensation(nan, 50.0f).error() ==
-        Ens160Error::OutOfRange);
-  CHECK(codecs::ens160_compensation(25.0f, nan).error() ==
-        Ens160Error::OutOfRange);
+  CHECK(fails_with(codecs::ens160_compensation(nan, 50.0f),
+                   Ens160Error::OutOfRange));
+  CHECK(fails_with(codecs::ens160_compensation(25.0f, nan),
+                   Ens160Error::OutOfRange));
 }
 
 void raw_resistance() {
@@ -333,7 +333,7 @@ void firmware_version() {
         bus.writes[0].second == std::vector<std::uint8_t>{0x0E});
   // NEWGPR clear, so no answer yet, and only the status is read.
   bus.registers[0x20] = 0x00;
-  CHECK(sensor.read_firmware_version().error() == Ens160Error::NotReady);
+  CHECK(fails_with(sensor.read_firmware_version(), Ens160Error::NotReady));
   CHECK(bus.reads.size() == 1);
   bus.registers[0x20] = 0x01;
   bus.registers[0x4C] = 5;
@@ -352,30 +352,30 @@ void bus_failures() {
     FakeBus bus;
     bus.fail_read = true;
     Ens160 sensor(bus.io());
-    CHECK(sensor.identify().error() == Ens160Error::ReadFailed);
-    CHECK(sensor.read_values().error() == Ens160Error::ReadFailed);
-    CHECK(sensor.read_firmware_version().error() == Ens160Error::ReadFailed);
+    CHECK(fails_with(sensor.identify(), Ens160Error::ReadFailed));
+    CHECK(fails_with(sensor.read_values(), Ens160Error::ReadFailed));
+    CHECK(fails_with(sensor.read_firmware_version(), Ens160Error::ReadFailed));
   }
   {
     FakeBus bus;
     bus.fail_write = true;
     Ens160 sensor(bus.io());
-    CHECK(sensor.set_opmode(Ens160Opmode::Idle).error() ==
-          Ens160Error::WriteFailed);
-    CHECK(sensor.write_compensation({}).error() == Ens160Error::WriteFailed);
+    CHECK(fails_with(sensor.set_opmode(Ens160Opmode::Idle),
+                     Ens160Error::WriteFailed));
+    CHECK(fails_with(sensor.write_compensation({}), Ens160Error::WriteFailed));
   }
   {
     Ens160 sensor(Ens160Io{});
-    CHECK(sensor.identify().error() == Ens160Error::IoUnset);
-    CHECK(sensor.clear_gpr().error() == Ens160Error::IoUnset);
+    CHECK(fails_with(sensor.identify(), Ens160Error::IoUnset));
+    CHECK(fails_with(sensor.clear_gpr(), Ens160Error::IoUnset));
   }
   {
     // A read only bus.
     FakeBus bus;
     Ens160 sensor(Ens160Io{.context = &bus, .read = FakeBus::read});
     CHECK(sensor.identify().has_value());
-    CHECK(sensor.set_opmode(Ens160Opmode::Standard).error() ==
-          Ens160Error::IoUnset);
+    CHECK(fails_with(sensor.set_opmode(Ens160Opmode::Standard),
+                     Ens160Error::IoUnset));
   }
   CHECK(std::strcmp(codecs::ens160_error_name(Ens160Error::UnknownPartId),
                     "unknown-part-id") == 0);

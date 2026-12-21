@@ -184,7 +184,7 @@ void identify_failures() {
     bus.replies.push_back(
         {0x24, 0x40,
          codecs::sensirion_crc8(std::array<std::uint8_t, 2>{0x24, 0x40})});
-    CHECK(sensor.identify().error() == Scd4xError::UnknownVariant);
+    CHECK(fails_with(sensor.identify(), Scd4xError::UnknownVariant));
   }
   {
     // A sensor that answers the serial but NACKs get_sensor_variant.
@@ -192,14 +192,14 @@ void identify_failures() {
     Scd4x sensor(bus.io());
     bus.nack_write_at = 1;
     bus.replies.push_back(kSerialReply);
-    CHECK(sensor.identify().error() == Scd4xError::VariantUnavailable);
+    CHECK(fails_with(sensor.identify(), Scd4xError::VariantUnavailable));
   }
   {
     // The same when the variant read itself fails.
     FakeBus bus;
     Scd4x sensor(bus.io());
     bus.replies.push_back(kSerialReply);
-    CHECK(sensor.identify().error() == Scd4xError::VariantUnavailable);
+    CHECK(fails_with(sensor.identify(), Scd4xError::VariantUnavailable));
   }
   {
     // A bad CRC in the variant word stays a CRC error.
@@ -207,28 +207,28 @@ void identify_failures() {
     Scd4x sensor(bus.io());
     bus.replies.push_back(kSerialReply);
     bus.replies.push_back({0x14, 0x40, 0x52});
-    CHECK(sensor.identify().error() == Scd4xError::Crc);
+    CHECK(fails_with(sensor.identify(), Scd4xError::Crc));
   }
   {
     // Nothing at the address.
     FakeBus bus;
     Scd4x sensor(bus.io());
     bus.nack_write = true;
-    CHECK(sensor.identify().error() == Scd4xError::WriteNack);
+    CHECK(fails_with(sensor.identify(), Scd4xError::WriteNack));
     CHECK(bus.writes.size() == 1);
   }
   {
     FakeBus bus;
     Scd4x sensor(bus.io());
     bus.nack_read = true;
-    CHECK(sensor.identify().error() == Scd4xError::ReadNack);
+    CHECK(fails_with(sensor.identify(), Scd4xError::ReadNack));
   }
   {
     // A short read.
     FakeBus bus;
     Scd4x sensor(bus.io());
     bus.replies.push_back({0xF8, 0x96, 0x31});
-    CHECK(sensor.identify().error() == Scd4xError::ReadNack);
+    CHECK(fails_with(sensor.identify(), Scd4xError::ReadNack));
   }
   {
     // A bad CRC in the last serial word.
@@ -237,11 +237,11 @@ void identify_failures() {
     Bytes serial = kSerialReply;
     serial[8] ^= 0x01;
     bus.replies.push_back(serial);
-    CHECK(sensor.identify().error() == Scd4xError::Crc);
+    CHECK(fails_with(sensor.identify(), Scd4xError::Crc));
   }
   {
     Scd4x sensor(Scd4xIo{});
-    CHECK(sensor.identify().error() == Scd4xError::IoUnset);
+    CHECK(fails_with(sensor.identify(), Scd4xError::IoUnset));
   }
 }
 
@@ -319,7 +319,7 @@ void warm_boot() {
     // Still measuring or asleep from the last boot, identify alone sees a
     // NACK, the same answer as an empty address.
     if (start != Mode::Idle)
-      CHECK(sensor.identify().error() == Scd4xError::WriteNack);
+      CHECK(fails_with(sensor.identify(), Scd4xError::WriteNack));
     sensor_state.writes.clear();
     sensor_state.delays.clear();
     CHECK(sensor.prepare_after_warm_boot().has_value());
@@ -349,11 +349,11 @@ void warm_boot() {
     Scd4x sensor(sensor_state.io());
     CHECK(sensor.prepare_after_warm_boot().has_value());
     CHECK(sensor_state.writes.size() == 2);
-    CHECK(sensor.identify().error() == Scd4xError::WriteNack);
+    CHECK(fails_with(sensor.identify(), Scd4xError::WriteNack));
   }
   {
     Scd4x sensor(Scd4xIo{});
-    CHECK(sensor.prepare_after_warm_boot().error() == Scd4xError::IoUnset);
+    CHECK(fails_with(sensor.prepare_after_warm_boot(), Scd4xError::IoUnset));
   }
 }
 
@@ -378,7 +378,7 @@ void periodic_measurement() {
         *values->relative_humidity_percent < 37.01f);
   CHECK((values->raw == std::array<std::uint16_t, 3>{0x01F4, 0x6667, 0x5EB9}));
   // An empty buffer NACKs the read, section 3.6.2.
-  CHECK(sensor.read_measurement().error() == Scd4xError::ReadNack);
+  CHECK(fails_with(sensor.read_measurement(), Scd4xError::ReadNack));
   CHECK(sensor.stop_periodic_measurement().has_value());
   CHECK((bus.writes == std::vector<Bytes>{{0x21, 0xB1},
                                           {0xE4, 0xB8},
@@ -397,7 +397,7 @@ void corrupt_measurement() {
   FakeBus bus;
   Scd4x sensor(bus.io());
   bus.replies.push_back({0x01, 0xF4, 0x33, 0x66, 0x67, 0xA2, 0x5E, 0xB9, 0x3D});
-  CHECK(sensor.read_measurement().error() == Scd4xError::Crc);
+  CHECK(fails_with(sensor.read_measurement(), Scd4xError::Crc));
 }
 
 void single_shot() {
@@ -413,11 +413,6 @@ void single_shot() {
   CHECK((bus.writes[0] == Bytes{0x21, 0x9D}));
   CHECK((bus.writes[1] == Bytes{0x21, 0x96}));
   CHECK((bus.delays == std::vector<std::uint32_t>{5000, 50, 1}));
-}
-
-template <class T>
-bool fails_with(const std::expected<T, Scd4xError> &result, Scd4xError error) {
-  return !result.has_value() && result.error() == error;
 }
 
 // Table 9 lists the single shot group for the SCD41 and SCD43 only. An
@@ -538,9 +533,9 @@ void compensation_and_calibration() {
 
   // Out of range arguments never reach the bus.
   const auto before = bus.writes.size();
-  CHECK(sensor.set_ambient_pressure_hpa(1300).error() ==
-        Scd4xError::OutOfRange);
-  CHECK(sensor.set_sensor_altitude_m(4000).error() == Scd4xError::OutOfRange);
+  CHECK(fails_with(sensor.set_ambient_pressure_hpa(1300),
+                   Scd4xError::OutOfRange));
+  CHECK(fails_with(sensor.set_sensor_altitude_m(4000), Scd4xError::OutOfRange));
   CHECK(bus.writes.size() == before);
 
   // Forced recalibration, section 3.8.1.
@@ -550,11 +545,11 @@ void compensation_and_calibration() {
   CHECK((bus.writes.back() == Bytes{0x36, 0x2F, 0x01, 0xE0, 0xB4}));
   CHECK(bus.delays.back() == 400);
   bus.replies.push_back({0xFF, 0xFF, 0xAC});
-  CHECK(sensor.perform_forced_recalibration(480).error() ==
-        Scd4xError::FrcFailed);
+  CHECK(fails_with(sensor.perform_forced_recalibration(480),
+                   Scd4xError::FrcFailed));
   bus.nack_write = true;
-  CHECK(sensor.perform_forced_recalibration(480).error() ==
-        Scd4xError::WriteNack);
+  CHECK(fails_with(sensor.perform_forced_recalibration(480),
+                   Scd4xError::WriteNack));
 }
 
 void error_names() {

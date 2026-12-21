@@ -102,12 +102,12 @@ void identify() {
   // Something answers: never a variant.
   FakeBus bus;
   bus.reply(0x38, {0x18});
-  CHECK(Aht2x::identify(bus.io()).error() == Aht2xError::NotIdentifiable);
+  CHECK(fails_with(Aht2x::identify(bus.io()), Aht2xError::NotIdentifiable));
   CHECK(bus.writes.empty());
   FakeBus absent;
   absent.absent = {0x38};
-  CHECK(Aht2x::identify(absent.io()).error() == Aht2xError::ReadNack);
-  CHECK(Aht2x::identify(codecs::ClimateIo{}).error() == Aht2xError::IoUnset);
+  CHECK(fails_with(Aht2x::identify(absent.io()), Aht2xError::ReadNack));
+  CHECK(fails_with(Aht2x::identify(codecs::ClimateIo{}), Aht2xError::IoUnset));
 }
 
 void measure_every_variant() {
@@ -138,24 +138,24 @@ void measure_failures() {
   auto bad = with_crc({0x18, 0x80, 0x00, 0x04, 0x00, 0x00});
   bad[6] ^= 0x01;
   bus.reply(0x38, bad);
-  CHECK(sensor.measure().error() == Aht2xError::Crc);
+  CHECK(fails_with(sensor.measure(), Aht2xError::Crc));
   bus.reply(0x38, with_crc({0x98, 0x80, 0x00, 0x04, 0x00, 0x00}));
-  CHECK(sensor.measure().error() == Aht2xError::Busy);
+  CHECK(fails_with(sensor.measure(), Aht2xError::Busy));
   bus.reply(0x38, with_crc({0x18, 0x80, 0x00, 0x04, 0x00, 0x00}));
   CHECK(sensor.read_result()); // retry after Busy
-  CHECK(sensor.measure().error() == Aht2xError::ReadNack);
+  CHECK(fails_with(sensor.measure(), Aht2xError::ReadNack));
   // An AHT20 reply without its CRC byte is a short read.
   bus.reply(0x38, {0x18, 0x80, 0x00, 0x04, 0x00, 0x00});
-  CHECK(sensor.measure().error() == Aht2xError::ReadNack);
+  CHECK(fails_with(sensor.measure(), Aht2xError::ReadNack));
   bus.nack_next_write();
-  CHECK(sensor.measure().error() == Aht2xError::WriteNack);
+  CHECK(fails_with(sensor.measure(), Aht2xError::WriteNack));
   FakeBus aht10_bus;
   Aht2x aht10(aht10_bus.io(), Aht2xVariant::Aht10);
-  CHECK(aht10.read_result().error() == Aht2xError::ReadNack);
+  CHECK(fails_with(aht10.read_result(), Aht2xError::ReadNack));
   Aht2x unset(codecs::ClimateIo{}, Aht2xVariant::Aht20);
-  CHECK(unset.measure().error() == Aht2xError::IoUnset);
-  CHECK(unset.read_result().error() == Aht2xError::IoUnset);
-  CHECK(unset.read_status().error() == Aht2xError::IoUnset);
+  CHECK(fails_with(unset.measure(), Aht2xError::IoUnset));
+  CHECK(fails_with(unset.read_result(), Aht2xError::IoUnset));
+  CHECK(fails_with(unset.read_status(), Aht2xError::IoUnset));
 }
 
 void calibration() {
@@ -171,7 +171,7 @@ void calibration() {
   FakeBus init;
   Aht2x fresh(init.io(), Aht2xVariant::Aht20);
   init.reply(0x38, {0x08});
-  CHECK(fresh.ensure_calibrated().error() == Aht2xError::Uncalibrated);
+  CHECK(fails_with(fresh.ensure_calibrated(), Aht2xError::Uncalibrated));
   CHECK(init.writes.empty());
   CHECK(init.delays.empty());
 
@@ -189,20 +189,20 @@ void calibration() {
   Aht2x aht10(old.io(), Aht2xVariant::Aht10);
   old.reply(0x38, {0x00});
   old.reply(0x38, {0x00});
-  CHECK(aht10.ensure_calibrated().error() == Aht2xError::Uncalibrated);
+  CHECK(fails_with(aht10.ensure_calibrated(), Aht2xError::Uncalibrated));
   CHECK((old.writes.back().bytes == Bytes{0xE1, 0x08, 0x00}));
   old.reply(0x38, {0x00});
-  CHECK(aht10.ensure_calibrated().error() == Aht2xError::ReadNack);
+  CHECK(fails_with(aht10.ensure_calibrated(), Aht2xError::ReadNack));
   old.reply(0x38, {0x00});
   old.nack_next_write();
-  CHECK(aht10.ensure_calibrated().error() == Aht2xError::WriteNack);
-  CHECK(aht10.ensure_calibrated().error() == Aht2xError::ReadNack);
+  CHECK(fails_with(aht10.ensure_calibrated(), Aht2xError::WriteNack));
+  CHECK(fails_with(aht10.ensure_calibrated(), Aht2xError::ReadNack));
 
   // AHT21 with 0x08 only: needs a vendor routine, nothing written.
   FakeBus aht21_bus;
   Aht2x aht21(aht21_bus.io(), Aht2xVariant::Aht21);
   aht21_bus.reply(0x38, {0x08});
-  CHECK(aht21.ensure_calibrated().error() == Aht2xError::Uncalibrated);
+  CHECK(fails_with(aht21.ensure_calibrated(), Aht2xError::Uncalibrated));
   CHECK(aht21_bus.writes.empty());
   aht21_bus.reply(0x38, {0x18});
   CHECK(aht21.ensure_calibrated());
@@ -215,15 +215,15 @@ void soft_reset() {
   CHECK((bus.writes.back().bytes == Bytes{0xBA}));
   CHECK(bus.delays.back() == 20);
   bus.nack_next_write();
-  CHECK(aht10.soft_reset().error() == Aht2xError::WriteNack);
+  CHECK(fails_with(aht10.soft_reset(), Aht2xError::WriteNack));
   const auto writes = bus.writes.size();
   Aht2x aht20(bus.io(), Aht2xVariant::Aht20);
-  CHECK(aht20.soft_reset().error() == Aht2xError::NotSupported);
+  CHECK(fails_with(aht20.soft_reset(), Aht2xError::NotSupported));
   CHECK(bus.writes.size() == writes);
   Aht2x aht21(bus.io(), Aht2xVariant::Aht21);
-  CHECK(aht21.soft_reset().error() == Aht2xError::NotSupported);
+  CHECK(fails_with(aht21.soft_reset(), Aht2xError::NotSupported));
   Aht2x unset(codecs::ClimateIo{}, Aht2xVariant::Aht10);
-  CHECK(unset.soft_reset().error() == Aht2xError::IoUnset);
+  CHECK(fails_with(unset.soft_reset(), Aht2xError::IoUnset));
 }
 
 } // namespace

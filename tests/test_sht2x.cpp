@@ -190,11 +190,6 @@ Bytes first_cumulative(std::array<std::uint8_t, 4> d) {
           d[3], crc_of({d[0], d[1], d[2], d[3]})};
 }
 
-template <class T>
-bool fails_with(const std::expected<T, Sht2xError> &result, Sht2xError error) {
-  return !result.has_value() && result.error() == error;
-}
-
 void variant_names() {
   for (int v = 1; v <= 8; ++v) {
     const auto variant = static_cast<Sht2xVariant>(v);
@@ -292,16 +287,17 @@ void identify_si7013_at_0x41() {
   wrong.reply(0x41, second_pairwise(0x15, 0xFF, 0xAB, 0xCD));
   wrong.reply(0x41, first_own({0x01, 0x02, 0x03, 0x04}));
   wrong.reply(0x41, {0xFF});
-  CHECK(Sht2x::identify(wrong.io(), 0x41).error() == Sht2xError::Unrecognized);
+  CHECK(
+      fails_with(Sht2x::identify(wrong.io(), 0x41), Sht2xError::Unrecognized));
   // An SHT2x-like id at 0x41 too.
   FakeBus sht;
   sht.reply(0x41, second_cumulative(0x01, 0x12, 0x00, 0x80));
   sht.reply(0x41, first_cumulative({0x76, 0x54, 0x32, 0x10}));
-  CHECK(Sht2x::identify(sht.io(), 0x41).error() == Sht2xError::Unrecognized);
+  CHECK(fails_with(Sht2x::identify(sht.io(), 0x41), Sht2xError::Unrecognized));
 
   // Any other address is refused before any traffic.
   FakeBus none;
-  CHECK(Sht2x::identify(none.io(), 0x42).error() == Sht2xError::BadAddress);
+  CHECK(fails_with(Sht2x::identify(none.io(), 0x42), Sht2xError::BadAddress));
   CHECK(none.writes.empty());
 
   // A Si7013 driver at 0x41 talks to 0x41.
@@ -321,13 +317,13 @@ void identify_si7013_at_0x41() {
   // 0x41 with any other variant gives BadAddress and no traffic.
   FakeBus refused;
   Sht2x not_si7013(refused.io(), Sht2xVariant::Si7021, 0x41);
-  CHECK(not_si7013.measure().error() == Sht2xError::BadAddress);
-  CHECK(not_si7013.read_user_register().error() == Sht2xError::BadAddress);
-  CHECK(not_si7013.write_user_register({.raw = 0x3A}).error() ==
-        Sht2xError::BadAddress);
-  CHECK(not_si7013.soft_reset().error() == Sht2xError::BadAddress);
+  CHECK(fails_with(not_si7013.measure(), Sht2xError::BadAddress));
+  CHECK(fails_with(not_si7013.read_user_register(), Sht2xError::BadAddress));
+  CHECK(fails_with(not_si7013.write_user_register({.raw = 0x3A}),
+                   Sht2xError::BadAddress));
+  CHECK(fails_with(not_si7013.soft_reset(), Sht2xError::BadAddress));
   Sht2x compatible(refused.io(), Sht2xVariant::Sht2xCompatible, 0x41);
-  CHECK(compatible.measure().error() == Sht2xError::BadAddress);
+  CHECK(fails_with(compatible.measure(), Sht2xError::BadAddress));
   CHECK(refused.writes.empty());
 }
 
@@ -355,7 +351,7 @@ void diagnostics() {
   FakeBus sht;
   Sht2x sht21(sht.io(), Sht2xVariant::Sht21);
   sht.reply(0x40, Bytes(kShort.begin(), kShort.end()));
-  CHECK(sht21.measure().error() == Sht2xError::WrongQuantity);
+  CHECK(fails_with(sht21.measure(), Sht2xError::WrongQuantity));
 }
 
 void identify_failures() {
@@ -363,40 +359,40 @@ void identify_failures() {
   auto reply = second_pairwise(0x15, 0xFF, 0xAB, 0xCD);
   reply[5] ^= 0x01;
   bad_second.reply(0x40, reply);
-  CHECK(Sht2x::identify(bad_second.io()).error() == Sht2xError::Unrecognized);
+  CHECK(fails_with(Sht2x::identify(bad_second.io()), Sht2xError::Unrecognized));
   CHECK(bad_second.writes.size() == 1);
 
   FakeBus bad_first_byte;
   auto head = second_pairwise(0x15, 0xFF, 0xAB, 0xCD);
   head[2] ^= 0x01;
   bad_first_byte.reply(0x40, head);
-  CHECK(Sht2x::identify(bad_first_byte.io()).error() ==
-        Sht2xError::Unrecognized);
+  CHECK(fails_with(Sht2x::identify(bad_first_byte.io()),
+                   Sht2xError::Unrecognized));
 
   FakeBus bad_first;
   bad_first.reply(0x40, second_pairwise(0x15, 0xFF, 0xAB, 0xCD));
   auto first = first_own({0x01, 0x02, 0x03, 0x04});
   first[7] ^= 0x01;
   bad_first.reply(0x40, first);
-  CHECK(Sht2x::identify(bad_first.io()).error() == Sht2xError::Unrecognized);
+  CHECK(fails_with(Sht2x::identify(bad_first.io()), Sht2xError::Unrecognized));
 
   FakeBus absent;
   absent.absent = {0x40};
-  CHECK(Sht2x::identify(absent.io()).error() == Sht2xError::WriteNack);
+  CHECK(fails_with(Sht2x::identify(absent.io()), Sht2xError::WriteNack));
   FakeBus silent;
-  CHECK(Sht2x::identify(silent.io()).error() == Sht2xError::ReadNack);
+  CHECK(fails_with(Sht2x::identify(silent.io()), Sht2xError::ReadNack));
   FakeBus short_second;
   short_second.reply(0x40, {0x15, 0xFF, 0x00, 0x01, 0x02});
-  CHECK(Sht2x::identify(short_second.io()).error() == Sht2xError::ReadNack);
+  CHECK(fails_with(Sht2x::identify(short_second.io()), Sht2xError::ReadNack));
   FakeBus first_silent;
   first_silent.reply(0x40, second_pairwise(0x15, 0xFF, 0xAB, 0xCD));
-  CHECK(Sht2x::identify(first_silent.io()).error() == Sht2xError::ReadNack);
+  CHECK(fails_with(Sht2x::identify(first_silent.io()), Sht2xError::ReadNack));
   FakeBus first_nack;
   first_nack.reply(0x40, second_pairwise(0x15, 0xFF, 0xAB, 0xCD));
   first_nack.ack_next_write();
   first_nack.nack_next_write();
-  CHECK(Sht2x::identify(first_nack.io()).error() == Sht2xError::WriteNack);
-  CHECK(Sht2x::identify(codecs::ClimateIo{}).error() == Sht2xError::IoUnset);
+  CHECK(fails_with(Sht2x::identify(first_nack.io()), Sht2xError::WriteNack));
+  CHECK(fails_with(Sht2x::identify(codecs::ClimateIo{}), Sht2xError::IoUnset));
 
   // A bus that ACKs every write and reads 0x00, SDA held low for example.
   // With CRC init 0x00 every CRC of the reply passes, so only the zero
@@ -484,17 +480,17 @@ void measure() {
 
   // A humidity word where temperature was asked, CRC, NACKs.
   bus.reply(0x40, {0x68, 0x3A, 0x7C});
-  CHECK(sensor.measure().error() == Sht2xError::WrongQuantity);
+  CHECK(fails_with(sensor.measure(), Sht2xError::WrongQuantity));
   bus.reply(0x40, {0x4E, 0x85, 0x6A});
-  CHECK(sensor.measure().error() == Sht2xError::Crc);
+  CHECK(fails_with(sensor.measure(), Sht2xError::Crc));
   bus.reply(0x40, {0x4E, 0x85, 0x6B});
-  CHECK(sensor.measure().error() == Sht2xError::ReadNack);
+  CHECK(fails_with(sensor.measure(), Sht2xError::ReadNack));
   bus.nack_next_write();
-  CHECK(sensor.measure().error() == Sht2xError::WriteNack);
+  CHECK(fails_with(sensor.measure(), Sht2xError::WriteNack));
   bus.reply(0x40, {0x4E, 0x85});
-  CHECK(sensor.measure().error() == Sht2xError::ReadNack); // short read
+  CHECK(fails_with(sensor.measure(), Sht2xError::ReadNack)); // short read
   Sht2x unset(codecs::ClimateIo{});
-  CHECK(unset.measure().error() == Sht2xError::IoUnset);
+  CHECK(fails_with(unset.measure(), Sht2xError::IoUnset));
 }
 
 void registers_and_reset() {
@@ -512,24 +508,24 @@ void registers_and_reset() {
   CHECK(sensor.set_heater_level(15));
   CHECK((bus.writes.back().bytes == Bytes{0x51, 0xAF}));
   bus.reply(0x40, {0xA0});
-  CHECK(sensor.set_heater_level(16).error() == Sht2xError::BadArgument);
-  CHECK(sensor.read_heater_control().error() == Sht2xError::ReadNack);
+  CHECK(fails_with(sensor.set_heater_level(16), Sht2xError::BadArgument));
+  CHECK(fails_with(sensor.read_heater_control(), Sht2xError::ReadNack));
 
   CHECK(sensor.soft_reset());
   CHECK((bus.writes.back().bytes == Bytes{0xFE}));
   CHECK(bus.delays.back() == 15);
 
   Sht2x sht(bus.io());
-  CHECK(sht.read_heater_control().error() == Sht2xError::NotSupported);
-  CHECK(sht.set_heater_level(1).error() == Sht2xError::NotSupported);
+  CHECK(fails_with(sht.read_heater_control(), Sht2xError::NotSupported));
+  CHECK(fails_with(sht.set_heater_level(1), Sht2xError::NotSupported));
   bus.nack_next_write();
-  CHECK(sht.write_user_register({.raw = 0x02}).error() ==
-        Sht2xError::WriteNack);
+  CHECK(fails_with(sht.write_user_register({.raw = 0x02}),
+                   Sht2xError::WriteNack));
   bus.nack_next_write();
-  CHECK(sht.soft_reset().error() == Sht2xError::WriteNack);
+  CHECK(fails_with(sht.soft_reset(), Sht2xError::WriteNack));
   Sht2x unset(codecs::ClimateIo{});
-  CHECK(unset.read_user_register().error() == Sht2xError::IoUnset);
-  CHECK(unset.soft_reset().error() == Sht2xError::IoUnset);
+  CHECK(fails_with(unset.read_user_register(), Sht2xError::IoUnset));
+  CHECK(fails_with(unset.soft_reset(), Sht2xError::IoUnset));
 }
 
 } // namespace

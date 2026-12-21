@@ -288,20 +288,20 @@ void identify_each_variant() {
 
   // An unknown variant_id is an error, never a guess.
   bus.registers[0x77][0xF0] = 0x02;
-  CHECK(Bme68x::identify(bus.read_only(), 0x77).error() ==
-        Bme68xError::UnknownVariant);
+  CHECK(fails_with(Bme68x::identify(bus.read_only(), 0x77),
+                   Bme68xError::UnknownVariant));
   // A BME280 is not a BME68x, and 0xF0 is not read.
   bus.registers[0x77][0xD0] = 0x60;
   bus.reads.clear();
-  CHECK(Bme68x::identify(bus.read_only(), 0x77).error() ==
-        Bme68xError::UnknownChipId);
+  CHECK(fails_with(Bme68x::identify(bus.read_only(), 0x77),
+                   Bme68xError::UnknownChipId));
   CHECK(bus.reads.size() == 1);
   bus.fail_read_reg = 0xF0;
-  CHECK(Bme68x::identify(bus.read_only(), 0x76).error() ==
-        Bme68xError::ReadFailed);
-  CHECK(Bme68x::identify(bus.read_only(), 0x46).error() ==
-        Bme68xError::InvalidAddress);
-  CHECK(Bme68x::identify({}, 0x76).error() == Bme68xError::IoUnset);
+  CHECK(fails_with(Bme68x::identify(bus.read_only(), 0x76),
+                   Bme68xError::ReadFailed));
+  CHECK(fails_with(Bme68x::identify(bus.read_only(), 0x46),
+                   Bme68xError::InvalidAddress));
+  CHECK(fails_with(Bme68x::identify({}, 0x76), Bme68xError::IoUnset));
 }
 
 void read_full_measurement() {
@@ -333,8 +333,8 @@ void read_full_measurement() {
   CHECK(values688 && values688->gas_resistance_ohm == 2367600u);
   // Field 2 of the BME688 is at 0x3F. The BME680 has one field only.
   CHECK(bme688.read_raw(2).has_value() && bus.reads.back().reg == 0x3F);
-  CHECK(bme688.read_raw(3).error() == Bme68xError::InvalidField);
-  CHECK(bme680.read_raw(1).error() == Bme68xError::InvalidField);
+  CHECK(fails_with(bme688.read_raw(3), Bme68xError::InvalidField));
+  CHECK(fails_with(bme680.read_raw(1), Bme68xError::InvalidField));
 
   // No gas value without gas_valid and heat_stab.
   auto unstable = kField;
@@ -378,15 +378,15 @@ void bus_failures() {
                       {.variant = Bme68xVariant::Bme688, .address = 0x77,
                        .chip_id = 0x61, .variant_id = 0x01});
   bus.fail_read_reg = Bme68x::kRegCalibration2;
-  CHECK(sensor.read_calibration().error() == Bme68xError::ReadFailed);
+  CHECK(fails_with(sensor.read_calibration(), Bme68xError::ReadFailed));
   bus.fail_read_reg = Bme68x::kRegField0;
-  CHECK(sensor.read(kCalibration).error() == Bme68xError::ReadFailed);
-  CHECK(sensor.configure_forced(kConfig, kCalibration, 25).error() ==
-        Bme68xError::WriteUnset);
-  CHECK(sensor.soft_reset().error() == Bme68xError::WriteUnset);
+  CHECK(fails_with(sensor.read(kCalibration), Bme68xError::ReadFailed));
+  CHECK(fails_with(sensor.configure_forced(kConfig, kCalibration, 25),
+                   Bme68xError::WriteUnset));
+  CHECK(fails_with(sensor.soft_reset(), Bme68xError::WriteUnset));
   const Bme68x unset({}, {.variant = Bme68xVariant::Bme680, .address = 0x76,
                           .chip_id = 0x61, .variant_id = 0x00});
-  CHECK(unset.read_raw().error() == Bme68xError::IoUnset);
+  CHECK(fails_with(unset.read_raw(), Bme68xError::IoUnset));
 }
 
 void configure_order() {
@@ -408,15 +408,15 @@ void configure_order() {
     CHECK(bus.writes[i] == expected[i]);
   // An invalid heater writes nothing.
   bus.writes.clear();
-  CHECK(sensor.configure_forced(kLongHeater, kCalibration, 25).error() ==
-        Bme68xError::InvalidHeater);
-  CHECK(sensor.configure_forced(kHotTarget, kCalibration, 25).error() ==
-        Bme68xError::HeaterTargetTooHigh);
+  CHECK(fails_with(sensor.configure_forced(kLongHeater, kCalibration, 25),
+                   Bme68xError::InvalidHeater));
+  CHECK(fails_with(sensor.configure_forced(kHotTarget, kCalibration, 25),
+                   Bme68xError::HeaterTargetTooHigh));
   CHECK(bus.writes.empty());
   // A NACK stops the sequence.
   bus.fail_write_reg = 0x64;
-  CHECK(sensor.configure_forced(kConfig, kCalibration, 25).error() ==
-        Bme68xError::WriteFailed);
+  CHECK(fails_with(sensor.configure_forced(kConfig, kCalibration, 25),
+                   Bme68xError::WriteFailed));
   CHECK(bus.writes.size() == 4);
   bus.fail_write_reg = -1;
   bus.writes.clear();

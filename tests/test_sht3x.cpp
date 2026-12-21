@@ -116,23 +116,23 @@ void identify_failures() {
   FakeBus unstable;
   unstable.reply(0x44, sensirion_words({0x6000, 0x8000}));
   unstable.reply(0x44, sensirion_words({0xCAFE, 0x0042}));
-  CHECK(Sht3x::identify(unstable.io(), 0x44).error() == Sht3xError::Unstable);
+  CHECK(fails_with(Sht3x::identify(unstable.io(), 0x44), Sht3xError::Unstable));
 
   FakeBus crc;
   auto bad = sensirion_words({0xCAFE, 0x0042});
   bad[2] ^= 0x80;
   crc.reply(0x45, bad);
-  CHECK(Sht3x::identify(crc.io(), 0x45).error() == Sht3xError::Crc);
+  CHECK(fails_with(Sht3x::identify(crc.io(), 0x45), Sht3xError::Crc));
 
   FakeBus absent;
   absent.absent = {0x44};
-  CHECK(Sht3x::identify(absent.io(), 0x44).error() == Sht3xError::WriteNack);
+  CHECK(fails_with(Sht3x::identify(absent.io(), 0x44), Sht3xError::WriteNack));
 
   FakeBus busy;
-  CHECK(Sht3x::identify(busy.io(), 0x44).error() == Sht3xError::ReadNack);
-  CHECK(Sht3x::identify(busy.io(), 0x46).error() == Sht3xError::BadAddress);
-  CHECK(Sht3x::identify(codecs::ClimateIo{}, 0x44).error() ==
-        Sht3xError::IoUnset);
+  CHECK(fails_with(Sht3x::identify(busy.io(), 0x44), Sht3xError::ReadNack));
+  CHECK(fails_with(Sht3x::identify(busy.io(), 0x46), Sht3xError::BadAddress));
+  CHECK(fails_with(Sht3x::identify(codecs::ClimateIo{}, 0x44),
+                   Sht3xError::IoUnset));
 }
 
 void measure_periodic_status() {
@@ -154,7 +154,7 @@ void measure_periodic_status() {
 
   CHECK(sensor.start_periodic(Sht3xRate::Mps1, Sht3xRepeatability::High));
   CHECK((bus.writes.back().bytes == Bytes{0x21, 0x30}));
-  CHECK(sensor.fetch().error() == Sht3xError::ReadNack); // no data yet
+  CHECK(fails_with(sensor.fetch(), Sht3xError::ReadNack)); // no data yet
   CHECK((bus.writes.back().bytes == Bytes{0xE0, 0x00}));
   bus.reply(0x45, sensirion_words({0x6666, 0x6666}));
   CHECK(sensor.fetch());
@@ -180,18 +180,18 @@ void measure_periodic_status() {
   auto bad = sensirion_words({0x6666, 0x6666});
   bad[5] ^= 0x01;
   bus.reply(0x45, bad);
-  CHECK(sensor.measure().error() == Sht3xError::Crc);
+  CHECK(fails_with(sensor.measure(), Sht3xError::Crc));
   auto bad_status = sensirion_words({0x8010});
   bad_status[0] ^= 0x01;
   bus.reply(0x45, bad_status);
-  CHECK(sensor.read_status().error() == Sht3xError::Crc);
+  CHECK(fails_with(sensor.read_status(), Sht3xError::Crc));
   bus.nack_next_write();
-  CHECK(sensor.measure().error() == Sht3xError::WriteNack);
+  CHECK(fails_with(sensor.measure(), Sht3xError::WriteNack));
   bus.reply(0x45, {0x66, 0x66, 0x93});
-  CHECK(sensor.measure().error() == Sht3xError::ReadNack); // short read
+  CHECK(fails_with(sensor.measure(), Sht3xError::ReadNack)); // short read
 
   Sht3x wrong(bus.io(), 0x40);
-  CHECK(wrong.measure().error() == Sht3xError::BadAddress);
+  CHECK(fails_with(wrong.measure(), Sht3xError::BadAddress));
 }
 
 } // namespace

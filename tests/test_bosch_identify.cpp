@@ -126,42 +126,42 @@ void collisions_and_unknowns() {
   bus.registers[0x76][0xD0] = 0x60;
   bus.registers[0x76][0x00] = 0x60;
   auto result = identify_bosch(bus.read_only(), 0x76);
-  CHECK(result.identity.error() == BoschIdentifyError::Ambiguous);
+  CHECK(fails_with(result.identity, BoschIdentifyError::Ambiguous));
   CHECK(result.bytes.reg_d0 == 0x60 && result.bytes.reg_00 == 0x60);
   // A BME68x whose res_heat_val at 0x00 reads 0x50. 0xF0 is not read.
   bus.registers[0x76][0xD0] = 0x61;
   bus.registers[0x76][0x00] = 0x50;
   bus.reads.clear();
   result = identify_bosch(bus.read_only(), 0x76);
-  CHECK(result.identity.error() == BoschIdentifyError::Ambiguous);
+  CHECK(fails_with(result.identity, BoschIdentifyError::Ambiguous));
   CHECK(bus.reads.size() == 2 && !result.bytes.reg_f0);
   // The same with res_heat_val 0x60.
   bus.registers[0x76][0x00] = 0x60;
   result = identify_bosch(bus.read_only(), 0x76);
-  CHECK(result.identity.error() == BoschIdentifyError::Ambiguous);
+  CHECK(fails_with(result.identity, BoschIdentifyError::Ambiguous));
   // A BME68x variant_id the datasheets do not list.
   bus.registers[0x76][0x00] = 0x28;
   bus.registers[0x76][0xF0] = 0x02;
   result = identify_bosch(bus.read_only(), 0x76);
-  CHECK(result.identity.error() == BoschIdentifyError::UnknownVariant);
+  CHECK(fails_with(result.identity, BoschIdentifyError::UnknownVariant));
   CHECK(result.bytes.reg_f0 == 0x02);
   // Nothing known.
   bus.registers[0x76][0xD0] = 0x55;
   bus.registers[0x76][0x00] = 0x00;
   result = identify_bosch(bus.read_only(), 0x76);
-  CHECK(result.identity.error() == BoschIdentifyError::UnknownChipId);
+  CHECK(fails_with(result.identity, BoschIdentifyError::UnknownChipId));
   // A BMP5xx still booting reads 0 at 0x01. REV_ID is not read.
   bus.add(0x46);
   bus.reads.clear();
   result = identify_bosch(bus.read_only(), 0x46);
-  CHECK(result.identity.error() == BoschIdentifyError::UnknownChipId &&
+  CHECK(fails_with(result.identity, BoschIdentifyError::UnknownChipId) &&
         result.bytes.reg_01 == 0x00 && !result.bytes.reg_02);
   CHECK(bus.reads.size() == 1);
   // A BMP5xx CHIP_ID with another REV_ID names no part.
   bus.registers[0x46][0x01] = 0x51;
   bus.registers[0x46][0x02] = 0x33;
   result = identify_bosch(bus.read_only(), 0x46);
-  CHECK(result.identity.error() == BoschIdentifyError::UnknownRevision &&
+  CHECK(fails_with(result.identity, BoschIdentifyError::UnknownRevision) &&
         result.bytes.reg_02 == 0x33);
   // A BMP390 whose REV_ID read fails is still named, without rev_id.
   bus.add(0x77);
@@ -180,37 +180,37 @@ void failures() {
   // Each of the three reads can fail. The bytes read so far come back.
   bus.fail_read_reg = 0xD0;
   auto result = identify_bosch(bus.read_only(), 0x77);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed &&
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed) &&
         !result.bytes.reg_d0);
   bus.fail_read_reg = 0x00;
   result = identify_bosch(bus.read_only(), 0x77);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed &&
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed) &&
         result.bytes.reg_d0 == 0x61 && !result.bytes.reg_00);
   bus.fail_read_reg = 0xF0;
   result = identify_bosch(bus.read_only(), 0x77);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed &&
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed) &&
         result.bytes.reg_00 == 0x00 && !result.bytes.reg_f0);
   bus.fail_read_reg = 0x01;
   bus.add(0x47);
   result = identify_bosch(bus.read_only(), 0x47);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed);
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed));
   bus.registers[0x47][0x01] = 0x50;
   bus.fail_read_reg = 0x02;
   result = identify_bosch(bus.read_only(), 0x47);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed &&
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed) &&
         result.bytes.reg_01 == 0x50 && !result.bytes.reg_02);
   // Nothing answers at 0x76.
   result = identify_bosch(bus.read_only(), 0x76);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed);
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed));
   // No bus traffic for a wrong address or a missing callback.
   bus.reads.clear();
-  CHECK(identify_bosch(bus.read_only(), 0x48).identity.error() ==
-        BoschIdentifyError::InvalidAddress);
-  CHECK(identify_bosch(bus.read_only(), 0x75).identity.error() ==
-        BoschIdentifyError::InvalidAddress);
+  CHECK(fails_with(identify_bosch(bus.read_only(), 0x48).identity,
+                   BoschIdentifyError::InvalidAddress));
+  CHECK(fails_with(identify_bosch(bus.read_only(), 0x75).identity,
+                   BoschIdentifyError::InvalidAddress));
   CHECK(bus.reads.empty());
-  CHECK(identify_bosch({}, 0x76).identity.error() ==
-        BoschIdentifyError::IoUnset);
+  CHECK(fails_with(identify_bosch({}, 0x76).identity,
+                   BoschIdentifyError::IoUnset));
 }
 
 // A TCA9548A stores the last byte written as its control register, one bit
@@ -238,24 +238,24 @@ void switch_at_the_same_address() {
   // identify_bosch() leaves every channel off. The board's channel 0 is lost.
   Tca9548a tca;
   const auto result = identify_bosch(tca.io(), 0x77);
-  CHECK(result.identity.error() == BoschIdentifyError::UnknownChipId);
+  CHECK(fails_with(result.identity, BoschIdentifyError::UnknownChipId));
   CHECK(result.bytes.reg_d0 == 0xD0 && result.bytes.reg_00 == 0x00);
   CHECK(tca.history.size() == 2 && tca.history[0] == 0xD0 &&
         tca.history[1] == 0x00 && tca.control == 0x00);
   // Bme280::identify() leaves channels 4, 6 and 7 on together.
   Tca9548a bmx280;
-  CHECK(codecs::Bme280::identify(bmx280.io(), 0x76).error() ==
-        codecs::Bme280Error::UnknownChipId);
+  CHECK(fails_with(codecs::Bme280::identify(bmx280.io(), 0x76),
+                   codecs::Bme280Error::UnknownChipId));
   CHECK(bmx280.history.size() == 1 && bmx280.control == 0xD0);
   // Bme68x::identify() reads 0xD0 back, stops, and leaves the same.
   Tca9548a bme68x;
-  CHECK(codecs::Bme68x::identify(bme68x.io(), 0x76).error() ==
-        codecs::Bme68xError::UnknownChipId);
+  CHECK(fails_with(codecs::Bme68x::identify(bme68x.io(), 0x76),
+                   codecs::Bme68xError::UnknownChipId));
   CHECK(bme68x.history.size() == 1 && bme68x.control == 0xD0);
   // Bmp3xx::identify() leaves every channel off, and never reads REV_ID.
   Tca9548a bmp3xx;
-  CHECK(codecs::Bmp3xx::identify(bmp3xx.io(), 0x77).error() ==
-        codecs::Bmp3xxError::UnknownChipId);
+  CHECK(fails_with(codecs::Bmp3xx::identify(bmp3xx.io(), 0x77),
+                   codecs::Bmp3xxError::UnknownChipId));
   CHECK(bmp3xx.history.size() == 1 && bmp3xx.control == 0x00);
 }
 
@@ -289,13 +289,13 @@ void sht4x_at_0x46() {
   // CHIP_ID reads 0x50, the result is gone, and the REV_ID read gets a NACK.
   Sht4xWithResult sht;
   const auto result = identify_bosch(sht.io(), 0x46);
-  CHECK(result.identity.error() == BoschIdentifyError::ReadFailed);
+  CHECK(fails_with(result.identity, BoschIdentifyError::ReadFailed));
   CHECK(result.bytes.reg_01 == 0x50 && !result.bytes.reg_02);
   CHECK(sht.reads == 2 && !sht.pending);
   Sht4xWithResult again;
   again.result[0] = 0x51;
-  CHECK(codecs::Bmp5xx::identify(again.io(), 0x46).error() ==
-        codecs::Bmp5xxError::ReadFailed);
+  CHECK(fails_with(codecs::Bmp5xx::identify(again.io(), 0x46),
+                   codecs::Bmp5xxError::ReadFailed));
   CHECK(!again.pending);
   // A device that answers 0x50 or 0x51 at 0x01 and something else at 0x02
   // is not a BMP5xx.
@@ -303,11 +303,11 @@ void sht4x_at_0x46() {
   bus.add(0x46);
   bus.registers[0x46][0x01] = 0x51;
   bus.registers[0x46][0x02] = 0x12;
-  CHECK(identify_bosch(bus.read_only(), 0x46).identity.error() ==
-        BoschIdentifyError::UnknownRevision);
+  CHECK(fails_with(identify_bosch(bus.read_only(), 0x46).identity,
+                   BoschIdentifyError::UnknownRevision));
   bus.registers[0x46][0x01] = 0x50;
-  CHECK(codecs::Bmp5xx::identify(bus.read_only(), 0x46).error() ==
-        codecs::Bmp5xxError::UnknownRevision);
+  CHECK(fails_with(codecs::Bmp5xx::identify(bus.read_only(), 0x46),
+                   codecs::Bmp5xxError::UnknownRevision));
 }
 
 } // namespace

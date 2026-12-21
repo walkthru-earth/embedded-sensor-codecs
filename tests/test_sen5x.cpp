@@ -300,8 +300,8 @@ void identify_unknown_member() {
   CHECK(identity->product_name.view() == "SEN56");
   CHECK(!sensor.member());
   const auto commands = bus.commands.size();
-  CHECK(sensor.start_rht_gas_only_measurement().error() ==
-        Sen5xError::NotSupported);
+  CHECK(fails_with(sensor.start_rht_gas_only_measurement(),
+                   Sen5xError::NotSupported));
   CHECK(bus.commands.size() == commands);
   bus.reply(kWords);
   const auto values = sensor.read_measured_values();
@@ -324,14 +324,14 @@ void identify_refusals() {
     FakeSensirionBus bus;
     Sen5x sensor(bus.io<Sen5xIo>());
     bus.reply_text("00080000");
-    CHECK(sensor.identify().error() == Sen5xError::UnknownProduct);
+    CHECK(fails_with(sensor.identify(), Sen5xError::UnknownProduct));
   }
   // A NACK on the name, then on a later read.
   {
     FakeSensirionBus bus;
     bus.nack_commands = {0xD014};
     Sen5x sensor(bus.io<Sen5xIo>());
-    CHECK(sensor.identify().error() == Sen5xError::WriteNack);
+    CHECK(fails_with(sensor.identify(), Sen5xError::WriteNack));
     CHECK(bus.reads == 0 && bus.delays.empty());
   }
   {
@@ -339,7 +339,7 @@ void identify_refusals() {
     Sen5x sensor(bus.io<Sen5xIo>());
     bus.reply_text("SEN54");
     bus.nack_commands = {0xD033};
-    CHECK(sensor.identify().error() == Sen5xError::WriteNack);
+    CHECK(fails_with(sensor.identify(), Sen5xError::WriteNack));
   }
   // A CRC flip in the last word of the serial.
   {
@@ -348,7 +348,7 @@ void identify_refusals() {
     bus.reply_text("SEN54");
     bus.reply_text("1234");
     bus.replies.back()[47] ^= 0x01;
-    CHECK(sensor.identify().error() == Sen5xError::Crc);
+    CHECK(fails_with(sensor.identify(), Sen5xError::Crc));
     CHECK(bus.replies.empty() && bus.commands.size() == 2);
   }
   {
@@ -356,7 +356,7 @@ void identify_refusals() {
     Sen5x sensor(bus.io<Sen5xIo>());
     bus.reply_text("SEN55");
     bus.corrupt_byte = 47;
-    CHECK(sensor.identify().error() == Sen5xError::Crc);
+    CHECK(fails_with(sensor.identify(), Sen5xError::Crc));
   }
   // A short version reply.
   {
@@ -365,14 +365,14 @@ void identify_refusals() {
     bus.reply_text("SEN55");
     bus.reply_text("1");
     bus.replies.push_back({0x02});
-    CHECK(sensor.identify().error() == Sen5xError::ReadNack);
+    CHECK(fails_with(sensor.identify(), Sen5xError::ReadNack));
   }
   // A control byte in the name.
   {
     FakeSensirionBus bus;
     Sen5x sensor(bus.io<Sen5xIo>());
     bus.reply_text("SEN\n5");
-    CHECK(sensor.identify().error() == Sen5xError::BadText);
+    CHECK(fails_with(sensor.identify(), Sen5xError::BadText));
   }
 }
 
@@ -419,8 +419,8 @@ void gating() {
     FakeSensirionBus bus;
     Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen50);
     CHECK(!sensor.supports(Sen5x::kStartRhtGasOnlyMeasurement));
-    CHECK(sensor.start_rht_gas_only_measurement().error() ==
-          Sen5xError::NotSupported);
+    CHECK(fails_with(sensor.start_rht_gas_only_measurement(),
+                     Sen5xError::NotSupported));
     CHECK(bus.commands.empty() && bus.delays.empty());
     bus.reply(kRawWords);
     const auto raw = sensor.read_raw_values();
@@ -430,8 +430,8 @@ void gating() {
   {
     FakeSensirionBus bus;
     Sen5x sensor(bus.io<Sen5xIo>());
-    CHECK(sensor.start_rht_gas_only_measurement().error() ==
-          Sen5xError::NotSupported);
+    CHECK(fails_with(sensor.start_rht_gas_only_measurement(),
+                     Sen5xError::NotSupported));
     CHECK(sensor.start_measurement().has_value());
     CHECK((bus.commands == std::vector<std::uint16_t>{0x0021}));
   }
@@ -440,8 +440,8 @@ void gating() {
     FakeSensirionBus bus;
     Sen5x sensor(bus.io<Sen5xIo>(), static_cast<Sen5xVariant>(4));
     CHECK(!sensor.member());
-    CHECK(sensor.start_rht_gas_only_measurement().error() ==
-          Sen5xError::NotSupported);
+    CHECK(fails_with(sensor.start_rht_gas_only_measurement(),
+                     Sen5xError::NotSupported));
   }
   // SEN54 lists it.
   {
@@ -453,8 +453,8 @@ void gating() {
   // A missing callback is reported before the gate.
   {
     Sen5x sensor(Sen5xIo{}, Sen5xVariant::Sen50);
-    CHECK(sensor.start_rht_gas_only_measurement().error() ==
-          Sen5xError::IoUnset);
+    CHECK(fails_with(sensor.start_rht_gas_only_measurement(),
+                     Sen5xError::IoUnset));
   }
   CHECK(std::strcmp(codecs::sen5x_error_name(Sen5xError::NotSupported),
                     "not-supported") == 0);
@@ -472,7 +472,7 @@ void crc_nack_and_short_read() {
   CHECK(!crc && crc.error() == Sen5xError::Crc);
   bus.reply(kPmWords);
   bus.corrupt_byte = 0;
-  CHECK(sensor.read_pm_values().error() == Sen5xError::Crc);
+  CHECK(fails_with(sensor.read_pm_values(), Sen5xError::Crc));
 
   // A short reply, 7 of the 8 words.
   bus.reply(std::span<const std::uint16_t>(kWords.data(), 7));
@@ -483,13 +483,13 @@ void crc_nack_and_short_read() {
   bus.nack_write = true;
   const auto delays = bus.delays.size();
   const auto reads = bus.reads;
-  CHECK(sensor.read_measured_values().error() == Sen5xError::WriteNack);
-  CHECK(sensor.stop_measurement().error() == Sen5xError::WriteNack);
+  CHECK(fails_with(sensor.read_measured_values(), Sen5xError::WriteNack));
+  CHECK(fails_with(sensor.stop_measurement(), Sen5xError::WriteNack));
   CHECK(bus.delays.size() == delays && bus.reads == reads);
   bus.nack_write = false;
 
   bus.nack_read = true;
-  CHECK(sensor.data_ready().error() == Sen5xError::ReadNack);
+  CHECK(fails_with(sensor.data_ready(), Sen5xError::ReadNack));
   bus.nack_read = false;
   CHECK(bus.replies.empty());
   CHECK(std::strcmp(codecs::sen5x_error_name(Sen5xError::UnknownProduct),
@@ -551,11 +551,11 @@ void unset_io() {
   auto io = bus.io<Sen5xIo>();
   io.read = nullptr;
   Sen5x sensor(io);
-  CHECK(sensor.identify().error() == Sen5xError::IoUnset);
-  CHECK(sensor.start_measurement().error() == Sen5xError::IoUnset);
+  CHECK(fails_with(sensor.identify(), Sen5xError::IoUnset));
+  CHECK(fails_with(sensor.start_measurement(), Sen5xError::IoUnset));
   CHECK(bus.commands.empty());
   Sen5x empty(Sen5xIo{});
-  CHECK(empty.data_ready().error() == Sen5xError::IoUnset);
+  CHECK(fails_with(empty.data_ready(), Sen5xError::IoUnset));
 }
 
 // The PM note gives 0x0413 to firmware above 0.7. With byte 1 read as the
@@ -575,7 +575,7 @@ void firmware_gate() {
     Sen5x sensor(bus.io<Sen5xIo>(), Sen5xVariant::Sen55);
     CHECK(!sensor.firmware().has_value());
     CHECK(!sensor.supports(Sen5x::kReadMeasuredPmValues));
-    CHECK(sensor.read_pm_values().error() == Sen5xError::NotSupported);
+    CHECK(fails_with(sensor.read_pm_values(), Sen5xError::NotSupported));
     CHECK(bus.commands.empty() && bus.delays.empty() && bus.reads == 0);
   }
   // Firmware 0.7 is not above 0.7.
@@ -586,7 +586,7 @@ void firmware_gate() {
     CHECK(sensor.firmware_version().has_value());
     CHECK((sensor.firmware() == codecs::Sen5xVersion{0, 7}));
     bus.commands.clear();
-    CHECK(sensor.read_pm_values().error() == Sen5xError::NotSupported);
+    CHECK(fails_with(sensor.read_pm_values(), Sen5xError::NotSupported));
     CHECK(bus.commands.empty());
     // Ungated commands still go out.
     CHECK(sensor.start_measurement().has_value());
@@ -626,10 +626,10 @@ void firmware_gate() {
     bus.reply({0x0200});
     CHECK(sensor.firmware_version().has_value());
     bus.reply_text("SPS30");
-    CHECK(sensor.identify().error() == Sen5xError::UnknownProduct);
+    CHECK(fails_with(sensor.identify(), Sen5xError::UnknownProduct));
     CHECK(!sensor.firmware().has_value());
     bus.commands.clear();
-    CHECK(sensor.read_pm_values().error() == Sen5xError::NotSupported);
+    CHECK(fails_with(sensor.read_pm_values(), Sen5xError::NotSupported));
     CHECK(bus.commands.empty());
   }
 }

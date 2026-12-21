@@ -127,26 +127,26 @@ void identify_failures() {
   // A measurement left unread passes its CRC once, then the serial differs.
   bus.reply(0x44, sensirion_words({0x6666, 0x7777}));
   bus.reply(0x44, sensirion_words({0x1234, 0x5678}));
-  CHECK(Sht4x::identify(bus.io(), 0x44).error() == Sht4xError::Unstable);
+  CHECK(fails_with(Sht4x::identify(bus.io(), 0x44), Sht4xError::Unstable));
 
   FakeBus crc;
   auto bad = sensirion_words({0x1234, 0x5678});
   bad[5] ^= 0x01;
   crc.reply(0x44, bad);
-  CHECK(Sht4x::identify(crc.io(), 0x44).error() == Sht4xError::Crc);
+  CHECK(fails_with(Sht4x::identify(crc.io(), 0x44), Sht4xError::Crc));
 
   FakeBus absent;
   absent.absent = {0x45};
-  CHECK(Sht4x::identify(absent.io(), 0x45).error() == Sht4xError::WriteNack);
+  CHECK(fails_with(Sht4x::identify(absent.io(), 0x45), Sht4xError::WriteNack));
   CHECK(absent.read_lengths.empty());
 
   FakeBus busy; // ACKs the command, NACKs the read
-  CHECK(Sht4x::identify(busy.io(), 0x44).error() == Sht4xError::ReadNack);
+  CHECK(fails_with(Sht4x::identify(busy.io(), 0x44), Sht4xError::ReadNack));
 
   FakeBus empty;
-  CHECK(Sht4x::identify(codecs::ClimateIo{}, 0x44).error() ==
-        Sht4xError::IoUnset);
-  CHECK(Sht4x::identify(empty.io(), 0x40).error() == Sht4xError::BadAddress);
+  CHECK(fails_with(Sht4x::identify(codecs::ClimateIo{}, 0x44),
+                   Sht4xError::IoUnset));
+  CHECK(fails_with(Sht4x::identify(empty.io(), 0x40), Sht4xError::BadAddress));
   CHECK(empty.writes.empty());
 }
 
@@ -171,7 +171,7 @@ void measure_and_heater() {
   CHECK(bus.read_lengths.back() == 6);
   // A short read, 5 of the 6 bytes.
   bus.reply(0x44, {0x66, 0x66, 0x93, 0x73, 0x33});
-  CHECK(sensor.measure().error() == Sht4xError::ReadNack);
+  CHECK(fails_with(sensor.measure(), Sht4xError::ReadNack));
 
   // A heater pulse, sent by the caller with the encoder.
   const auto heater = Sht4x::heater_command(Sht4xHeaterPower::Power20mW,
@@ -185,10 +185,10 @@ void measure_and_heater() {
   auto bad = sensirion_words({0x6666, 0x7333});
   bad[2] ^= 0x01;
   bus.reply(0x44, bad);
-  CHECK(sensor.measure().error() == Sht4xError::Crc);
-  CHECK(sensor.measure().error() == Sht4xError::ReadNack);
+  CHECK(fails_with(sensor.measure(), Sht4xError::Crc));
+  CHECK(fails_with(sensor.measure(), Sht4xError::ReadNack));
   bus.nack_next_write();
-  CHECK(sensor.measure().error() == Sht4xError::WriteNack);
+  CHECK(fails_with(sensor.measure(), Sht4xError::WriteNack));
   CHECK(sensor.soft_reset());
   CHECK((bus.writes.back().bytes == Bytes{0x94}));
   CHECK(bus.delays.back() == 1);
@@ -200,9 +200,9 @@ void measure_and_heater() {
   CHECK(bus.delays.back() == 10);
 
   Sht4x wrong(bus.io(), 0x38);
-  CHECK(wrong.measure().error() == Sht4xError::BadAddress);
+  CHECK(fails_with(wrong.measure(), Sht4xError::BadAddress));
   Sht4x unset(codecs::ClimateIo{}, 0x44);
-  CHECK(unset.read_values().error() == Sht4xError::IoUnset);
+  CHECK(fails_with(unset.read_values(), Sht4xError::IoUnset));
 }
 
 } // namespace

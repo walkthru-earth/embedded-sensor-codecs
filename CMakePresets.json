@@ -4,22 +4,24 @@
   "configurePresets": [
     {
       "name": "dev",
-      "displayName": "Host tests, Debug, ASan and UBSan, compile_commands.json for clangd",
+      "displayName": "Host tests, Debug, ASan, UBSan and library assertions, compile_commands.json for clangd",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "ENABLE_SANITIZERS": "ON",
+        "ENABLE_LIBRARY_ASSERTIONS": "ON",
         "BUILD_TESTING": "ON",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     },
     {
       "name": "release",
-      "displayName": "Host tests, Release, ASan and UBSan",
+      "displayName": "Host tests, Release, ASan, UBSan and library assertions",
       "binaryDir": "${sourceDir}/build-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "ENABLE_SANITIZERS": "ON",
+        "ENABLE_LIBRARY_ASSERTIONS": "ON",
         "BUILD_TESTING": "ON"
       }
     }

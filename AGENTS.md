@@ -67,6 +67,12 @@ The first consumer is the OpenSensor firmware
 - Every header has a fake bus host test in `tests/`, run by ctest with ASan
   and UBSan in Debug and Release. `tests/check.h` provides `CHECK`, which also
   runs under `NDEBUG`. Never use `assert` in a test.
+- Check an expected failure with `CHECK(fails_with(call, Error::Kind))` from
+  `tests/check.h`. Never read `.error()` before checking that the call failed.
+  On a success that is undefined, and ASan and UBSan do not report it. A
+  `static_assert` may read it, since the compiler rejects the bad read.
+- `ENABLE_LIBRARY_ASSERTIONS` turns on `_GLIBCXX_ASSERTIONS` and libc++
+  extensive hardening, which abort on such a read. Both presets and CI set it.
 - `tests/negative/` holds sources that must not compile, each with the
   expected diagnostic text in `CMakeLists.txt`. A new compile time guard needs
   a negative compile.
@@ -130,7 +136,19 @@ a row in `THIRD_PARTY_NOTICES.md` and `NOTICE`, and `license` in
 3. Merge to `main` through a pull request with green CI.
 4. Only the owner tags `vX.Y.Z` on that merge commit, with the same version
    as step 1, and creates the GitHub release. Agents never tag, release or
-   push to `main`.
+   push to `main`. The tag is lightweight, so no `-a`, `-s` or `-m`. The
+   notes go in the GitHub release.
+
+   ```sh
+   git tag vX.Y.Z <full merge commit sha>
+   git cat-file -t vX.Y.Z   # must print commit, not tag
+   git push origin vX.Y.Z
+   ```
+
+   An annotated tag names a tag object, not the commit. The ESP-IDF component
+   manager then locks the tag object in the consumer's `dependencies.lock`,
+   and git warns when it clones the tag. `v1.2.0` is annotated and stays as
+   it is. Never move or replace a published tag.
 
 ## Writing and facts
 

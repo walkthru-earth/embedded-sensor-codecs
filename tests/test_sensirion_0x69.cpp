@@ -145,7 +145,7 @@ void refusals() {
     bus.replies.push_back(std::vector<std::uint8_t>(48, 0x00));
     bus.replies.push_back(std::vector<std::uint8_t>(12, 0x00));
     const auto answer = codecs::identify_sensirion_0x69(bus.io<Sen5xIo>());
-    CHECK(answer.error() == Sensirion0x69Error::Unrecognized);
+    CHECK(fails_with(answer, Sensirion0x69Error::Unrecognized));
   }
   // A clean but foreign product type.
   {
@@ -153,7 +153,7 @@ void refusals() {
     bus.nack_commands = {0xD014};
     bus.reply(text_words<4>("00080001"));
     const auto answer = codecs::identify_sensirion_0x69(bus.io<Sen5xIo>());
-    CHECK(answer.error() == Sensirion0x69Error::Unrecognized);
+    CHECK(fails_with(answer, Sensirion0x69Error::Unrecognized));
   }
   // A SEN5x name with one flipped CRC is not taken, and no SPS30 type
   // follows.
@@ -163,15 +163,15 @@ void refusals() {
     bus.corrupt_byte = 2;
     bus.nack_commands = {0xD002};
     const auto answer = codecs::identify_sensirion_0x69(bus.io<Sen5xIo>());
-    CHECK(answer.error() == Sensirion0x69Error::Unrecognized);
+    CHECK(fails_with(answer, Sensirion0x69Error::Unrecognized));
   }
   // Missing callbacks, no traffic.
   {
     FakeSensirionBus bus;
     auto io = bus.io<Sen5xIo>();
     io.delay_ms = nullptr;
-    CHECK(codecs::identify_sensirion_0x69(io).error() ==
-          Sensirion0x69Error::IoUnset);
+    CHECK(fails_with(codecs::identify_sensirion_0x69(io),
+                     Sensirion0x69Error::IoUnset));
     CHECK(bus.commands.empty());
   }
   CHECK(std::strcmp(codecs::sensirion_0x69_error_name(
@@ -213,9 +213,9 @@ void sps30_first() {
   {
     FakeSensirionBus bus;
     bus.nack_write = true;
-    CHECK(codecs::identify_sensirion_0x69(bus.io<Sen5xIo>(),
-                                          Sensirion0x69Family::Sps30)
-              .error() == Sensirion0x69Error::NoAnswer);
+    CHECK(fails_with(codecs::identify_sensirion_0x69(
+                         bus.io<Sen5xIo>(), Sensirion0x69Family::Sps30),
+                     Sensirion0x69Error::NoAnswer));
     CHECK(bus.commands.size() == 2);
   }
   // A hint outside the enum asks the SEN5x first.
