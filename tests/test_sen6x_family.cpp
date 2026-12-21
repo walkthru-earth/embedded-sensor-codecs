@@ -107,8 +107,30 @@ static_assert(*Sen6x::variant_from_product_type("0x00085400") ==
               Sen6xVariant::Sen68);
 static_assert(*Sen6x::variant_from_product_type("0x00085900") ==
               Sen6xVariant::Sen69c);
-static_assert(!Sen6x::variant_from_product_type("0x00085600").has_value());
-static_assert(!Sen6x::variant_from_product_type("0x000853").has_value());
+// The same digits without 0x. Sensirion's drivers list this form for all six,
+// and a real SEN63C answered "00085700".
+static_assert(*Sen6x::variant_from_product_type("00085800") ==
+              Sen6xVariant::Sen62);
+static_assert(*Sen6x::variant_from_product_type("00085700") ==
+              Sen6xVariant::Sen63c);
+static_assert(*Sen6x::variant_from_product_type("00085200") ==
+              Sen6xVariant::Sen65);
+static_assert(*Sen6x::variant_from_product_type("00085300") ==
+              Sen6xVariant::Sen66);
+static_assert(*Sen6x::variant_from_product_type("00085400") ==
+              Sen6xVariant::Sen68);
+static_assert(*Sen6x::variant_from_product_type("00085900") ==
+              Sen6xVariant::Sen69c);
+// Whole text only. No other member, prefix, suffix, case or part of a text.
+static_assert([] {
+  for (const std::string_view text :
+       {"", "0x", "0x00085600", "00085600", "0x000853", "000853", "0085300",
+        "85300", "x00085300", "0X00085300", "0x0x00085300", "000085300",
+        "000853000", "0x000853000", "00085300 ", " 00085300", "00085300,"})
+    if (Sen6x::variant_from_product_type(text))
+      return false;
+  return true;
+}());
 static_assert(!Sen6x::variant_from_product_type("SEN66").has_value());
 
 // Command groups of table 27 and capabilities of the product overview.
@@ -284,27 +306,52 @@ void reply_serial_and_version(FakeBus &bus) {
   bus.reply({0x0402});
 }
 
+void identify_by_type(Sen6xVariant variant, std::string_view text) {
+  FakeBus bus;
+  Sen6x sensor(bus.io());
+  bus.reply_text(text);
+  reply_serial_and_version(bus);
+  const auto identity = sensor.identify();
+  CHECK(identity.has_value());
+  CHECK(identity->variant == variant);
+  CHECK(identity->product_type.has_value());
+  // Kept as read, for provenance.
+  CHECK(identity->product_type->view() == text);
+  CHECK(!identity->product_name.has_value());
+  CHECK(identity->serial_number->view() == "A1B2C3D4E5F6");
+  CHECK((identity->firmware == Sen6xVersion{.major = 4, .minor = 2}));
+  CHECK(sensor.variant() == variant);
+  CHECK((sensor.firmware() == Sen6xVersion{.major = 4, .minor = 2}));
+  // Type, serial number and version, one write and one read each.
+  CHECK((bus.commands == std::vector<std::uint16_t>{0xD002, 0xD033, 0xD100}));
+  CHECK((bus.delays == std::vector<std::uint32_t>{20, 20, 20}));
+  CHECK(bus.replies.empty());
+}
+
+// Table 43 prints the type with 0x, Sensirion's drivers list it without.
 void identify_every_variant_by_type() {
   for (const auto variant : kVariants) {
-    FakeBus bus;
-    Sen6x sensor(bus.io());
-    bus.reply_text(layout_of(variant).product_type);
-    reply_serial_and_version(bus);
-    const auto identity = sensor.identify();
-    CHECK(identity.has_value());
-    CHECK(identity->variant == variant);
-    CHECK(identity->product_type.has_value());
-    CHECK(identity->product_type->view() == layout_of(variant).product_type);
-    CHECK(!identity->product_name.has_value());
-    CHECK(identity->serial_number->view() == "A1B2C3D4E5F6");
-    CHECK((identity->firmware == Sen6xVersion{.major = 4, .minor = 2}));
-    CHECK(sensor.variant() == variant);
-    CHECK((sensor.firmware() == Sen6xVersion{.major = 4, .minor = 2}));
-    // Type, serial number and version, one write and one read each.
-    CHECK((bus.commands == std::vector<std::uint16_t>{0xD002, 0xD033, 0xD100}));
-    CHECK((bus.delays == std::vector<std::uint32_t>{20, 20, 20}));
-    CHECK(bus.replies.empty());
+    const auto printed = layout_of(variant).product_type;
+    CHECK(printed.starts_with("0x"));
+    identify_by_type(variant, printed);
+    identify_by_type(variant, printed.substr(2));
   }
+}
+
+// The text a real SEN63C sent. Before the fix identify() succeeded with no
+// variant, and the SEN63C read was then refused.
+void identify_the_measured_sen63c() {
+  FakeBus bus;
+  Sen6x sensor(bus.io());
+  bus.reply_text("00085700");
+  bus.reply_text("A1B2C3D4E5F6");
+  bus.reply({0x0502}); // firmware 5.2
+  const auto identity = sensor.identify();
+  CHECK(identity.has_value());
+  CHECK(identity->variant == Sen6xVariant::Sen63c);
+  CHECK((identity->firmware == Sen6xVersion{.major = 5, .minor = 2}));
+  bus.reply({1, 2, 3, 4, 5, 6, 7});
+  CHECK(sensor.read_sen63c_values().has_value());
 }
 
 void identify_falls_back_to_the_name() {
@@ -995,6 +1042,7 @@ void error_names() {
 
 int main() {
   identify_every_variant_by_type();
+  identify_the_measured_sen63c();
   identify_falls_back_to_the_name();
   identify_serial_and_version();
   identify_failures();

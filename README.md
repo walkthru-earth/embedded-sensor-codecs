@@ -12,10 +12,10 @@ Built and maintained by **[Walkthru.Earth](https://walkthru.earth)** for the [Op
 
 | Target | ESP-IDF | Status |
 | :--- | :--- | :--- |
-| ESP32-S3 | 6.1.1 (commit `051e4c4e`) | The only target CI builds. This release has not run on a board yet |
+| ESP32-S3 | 6.1.1 (commit `051e4c4e`) | The only target CI builds. Bench evidence covers one SEN63C identity read, see below |
 | Any other chip | | Not verified and not claimed |
 
-The manifest has no `targets` list, as in [embedded-h3-location](https://github.com/walkthru-earth/embedded-h3-location), so the component manager and the registry do not limit the chip. That is not a claim of support. CI builds only for ESP32-S3, and this release has not run on any board yet, ESP32-S3 included. The same code runs in the OpenSensor firmware under its own headers, but that is not a bench record of this library. Other chips are not blocked, but nothing has built or run there.
+The manifest has no `targets` list, as in [embedded-h3-location](https://github.com/walkthru-earth/embedded-h3-location), so the component manager and the registry do not limit the chip. That is not a claim of support. CI builds only for ESP32-S3, and the only dated bench record of this library is one identity read. On 2026-12-21 UTC version 1.2.0 ran on an ESP32-S3 (Waveshare ESP32-S3-ePaper-3.97) with one SEN63C, sensor firmware 5.2. The product type (0xD002) answered `00085700` and the product name (0xD014) `SEN63C`, idle and while measuring. Version 1.2.0 did not match that text to a variant, which is fixed since, and the fix itself has not run on a board. The record is [firmware issue 292](https://github.com/walkthru-earth/opensensor-space-firmware/issues/292). The same code runs in the OpenSensor firmware under its own headers, but that is not a bench record of this library. Other chips are not blocked, but nothing has built or run there.
 
 CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinned by digest, with `all_headers.cpp` including every public header at the SDK's default dialect, builds it again from a second checkout path and compares the images, and runs the host tests in Debug and Release with ASan, UBSan and the standard library assertions.
 
@@ -174,7 +174,7 @@ void sample(std::uint32_t now_ms) {
 }
 ```
 
-Any member of the family is read the same way. `identify()` reads the product type (0xD002) and matches it against the six strings of datasheet table 43. A failed type read is tried once more. When both fail, or the text matches nothing, it reads the product name (0xD014), and a name starting with `SEN6` gives a family member whose variant is not known. A name never selects a variant. For any family member it then reads the serial number (0xD033) and the firmware version (0xD100) into the identity, each left empty when its read fails. If `variant` and `product_type` both come back empty, two type reads failed, so call `identify()` again. `read_values()` then reads the variant's own layout. A field the variant does not measure stays empty, and so does one the sensor reports as unknown.
+Any member of the family is read the same way. `identify()` reads the product type (0xD002) and matches it against the six strings of datasheet table 43, with or without the leading `0x`. The datasheet prints `0x00085700` for the SEN63C, Sensirion's drivers list `00085700`, and one real SEN63C sent `00085700`. The other five members are not measured. The whole text must match. A failed type read is tried once more. When both fail, or the text matches nothing, it reads the product name (0xD014), and a name starting with `SEN6` gives a family member whose variant is not known. A name never selects a variant. For any family member it then reads the serial number (0xD033) and the firmware version (0xD100) into the identity, each left empty when its read fails. If `variant` and `product_type` both come back empty, two type reads failed, so call `identify()` again. `read_values()` then reads the variant's own layout. A field the variant does not measure stays empty, and so does one the sensor reports as unknown.
 
 ```cpp
 const auto id = sensor.identify();

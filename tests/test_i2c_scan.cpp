@@ -1176,7 +1176,7 @@ void worked_example() {
   UntouchableModel max17048;
   UntouchableModel ov5640;
   auto sps = sps30();
-  auto sen63c = sen6x("0x00085700", "SEN63C0000000001");
+  auto sen63c = sen6x("00085700", "SEN63C0000000001");
   Bus bus;
   bus.place(0x36, max17048);
   bus.place(0x3C, ov5640);

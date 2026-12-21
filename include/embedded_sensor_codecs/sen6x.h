@@ -346,7 +346,8 @@ inline constexpr std::size_t kSen6xCommonRawWords = 2;
 // with 0x7FFF on SEN63C and SEN69C (tables 32 and 36).
 struct Sen6xLayout {
   Sen6xVariant variant = Sen6xVariant::Sen62;
-  // What Get Product Type returns, datasheet table 43.
+  // The product type as datasheet table 43 prints it, "0x" and 8 digits. A
+  // sensor may send only the digits, see variant_from_product_type().
   std::string_view product_type{};
   // Read Measured Values of this variant, table 27, tables 31 to 36.
   Sen6xCommand values_command{};
@@ -644,6 +645,9 @@ public:
   // 2026-11-17, firmware 5.3). A name never selects a variant.
   static constexpr std::string_view kFamilyNamePrefix = "SEN6";
 
+  // What table 43 prints before the 8 digits of every product type.
+  static constexpr std::string_view kProductTypePrefix = "0x";
+
   // One descriptor per variant, in Sen6xVariant order. Command ids and
   // groups from table 27, product types from table 43, fields from tables
   // 31 to 36 and 4.8.10 to 4.8.12, error bits from 4.3, firmware gates from
@@ -829,11 +833,17 @@ public:
     return found ? found->capabilities : Sen6xCapabilities{};
   }
 
-  // The variant whose product type (table 43) is exactly `type`, if any.
+  // The variant whose product type is exactly `type`, if any. Two forms are
+  // published. Datasheet table 43 prints "0x00085700" for the SEN63C, and
+  // Sensirion's C and Python drivers list "00085700", for every member alike.
+  // One SEN63C with sensor firmware 5.2 sent "00085700" on 2026-12-21 UTC
+  // (OpenSensor bench, ESP32-S3). The other five members are not measured.
+  // Both forms match for every member, as a whole text and nothing else.
   [[nodiscard]] static constexpr std::optional<Sen6xVariant>
   variant_from_product_type(std::string_view type) noexcept {
     for (const auto &entry : kLayouts)
-      if (entry.product_type == type)
+      if (type == entry.product_type ||
+          type == entry.product_type.substr(kProductTypePrefix.size()))
         return entry.variant;
     return std::nullopt;
   }
@@ -852,7 +862,8 @@ public:
   //
   // 1. Get Product Type (0xD002). The write ACK shows that a device answers
   //    at 0x6B, so there is no separate probe. A reply equal to one of the
-  //    six strings of table 43 names the variant. One write and one read.
+  //    six strings of table 43, with or without its 0x, names the variant,
+  //    see variant_from_product_type(). One write and one read.
   //    A failed read (NACK, short read or CRC error) is tried once more, so
   //    one bus glitch does not cost the variant. A text that matches nothing
   //    is not tried again.
@@ -1076,7 +1087,8 @@ public:
   [[nodiscard]] std::expected<Sen6xText, Sen6xError> product_name() noexcept {
     return read_text(kGetProductName);
   }
-  // SEN63C answers "0x00085700", datasheet table 43.
+  // The text as the sensor sent it. For a SEN63C that is "00085700" or
+  // "0x00085700", see variant_from_product_type().
   [[nodiscard]] std::expected<Sen6xText, Sen6xError> product_type() noexcept {
     return read_text(kGetProductType);
   }
@@ -1572,11 +1584,14 @@ private:
 };
 
 // kLayouts runs in Sen6xVariant order from 1, so the enum and the table
-// cannot drift apart. Each product type appears once.
+// cannot drift apart. Each product type appears once and is "0x" and 8
+// characters, which variant_from_product_type() relies on.
 static_assert([] {
   for (std::size_t i = 0; i < Sen6x::kLayouts.size(); ++i) {
     const auto &entry = Sen6x::kLayouts[i];
-    if (std::to_underlying(entry.variant) != i + 1)
+    if (std::to_underlying(entry.variant) != i + 1 ||
+        entry.product_type.size() != Sen6x::kProductTypePrefix.size() + 8 ||
+        !entry.product_type.starts_with(Sen6x::kProductTypePrefix))
       return false;
     for (std::size_t j = 0; j < i; ++j)
       if (Sen6x::kLayouts[j].product_type == entry.product_type)

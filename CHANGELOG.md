@@ -5,6 +5,17 @@ All notable changes to this project are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The public API is the headers in
 `include/embedded_sensor_codecs/`.
 
+## Unreleased
+
+### Fixed
+
+- `Sen6x::identify()` and `variant_from_product_type()` accept the product
+  type without its leading `0x`, for every member. The datasheet prints
+  `0x00085700` for the SEN63C, Sensirion's drivers list `00085700`, and one
+  SEN63C with sensor firmware 5.2 sent `00085700` on 2026-12-21 UTC. 1.2.0
+  then gave an identity with no variant and refused `read_sen63c_values()`.
+  Any other text still gives no variant.
+
 ## [1.2.0] - 2026-12-21
 
 The first release since 1.0.0. A 1.1.0 was prepared but never tagged, so
