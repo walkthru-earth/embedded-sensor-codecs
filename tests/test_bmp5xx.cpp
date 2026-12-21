@@ -219,26 +219,26 @@ void identify_each_variant() {
         bus.reads[1].size == 1 && bus.writes.empty());
   // A matching CHIP_ID alone names no part.
   bus.registers[0x47][0x02] = 0x00;
-  CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
-        Bmp5xxError::UnknownRevision);
+  CHECK(fails_with(Bmp5xx::identify(bus.read_only(), 0x47),
+                   Bmp5xxError::UnknownRevision));
   bus.registers[0x47][0x02] = 0x32;
   bus.fail_read_reg = 0x02;
-  CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
-        Bmp5xxError::ReadFailed);
+  CHECK(fails_with(Bmp5xx::identify(bus.read_only(), 0x47),
+                   Bmp5xxError::ReadFailed));
   bus.fail_read_reg = -1;
   // REV_ID is not read when CHIP_ID names no part.
   bus.reads.clear();
   // 0 while booting (BMP581 4.3.9).
   bus.registers[0x47][0x01] = 0x00;
-  CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
-        Bmp5xxError::UnknownChipId);
+  CHECK(fails_with(Bmp5xx::identify(bus.read_only(), 0x47),
+                   Bmp5xxError::UnknownChipId));
   CHECK(bus.reads.size() == 1);
   bus.present[0x47] = false;
-  CHECK(Bmp5xx::identify(bus.read_only(), 0x47).error() ==
-        Bmp5xxError::ReadFailed);
-  CHECK(Bmp5xx::identify(bus.read_only(), 0x76).error() ==
-        Bmp5xxError::InvalidAddress);
-  CHECK(Bmp5xx::identify({}, 0x46).error() == Bmp5xxError::IoUnset);
+  CHECK(fails_with(Bmp5xx::identify(bus.read_only(), 0x47),
+                   Bmp5xxError::ReadFailed));
+  CHECK(fails_with(Bmp5xx::identify(bus.read_only(), 0x76),
+                   Bmp5xxError::InvalidAddress));
+  CHECK(fails_with(Bmp5xx::identify({}, 0x46), Bmp5xxError::IoUnset));
 }
 
 void read_values_and_status() {
@@ -279,20 +279,20 @@ void bus_failures() {
                                         .chip_id = 0x51,
                                         .rev_id = {}});
   bus.fail_read_reg = Bmp5xx::kRegData;
-  CHECK(sensor.read().error() == Bmp5xxError::ReadFailed);
+  CHECK(fails_with(sensor.read(), Bmp5xxError::ReadFailed));
   bus.fail_read_reg = Bmp5xx::kRegIntStatus;
-  CHECK(sensor.read_power_up_status().error() == Bmp5xxError::ReadFailed);
+  CHECK(fails_with(sensor.read_power_up_status(), Bmp5xxError::ReadFailed));
   bus.fail_read_reg = Bmp5xx::kRegOsrEff;
-  CHECK(sensor.read_effective_osr().error() == Bmp5xxError::ReadFailed);
-  CHECK(sensor.configure({}, Bmp5xxMode::Forced).error() ==
-        Bmp5xxError::WriteUnset);
-  CHECK(sensor.standby({}).error() == Bmp5xxError::WriteUnset);
-  CHECK(sensor.soft_reset().error() == Bmp5xxError::WriteUnset);
+  CHECK(fails_with(sensor.read_effective_osr(), Bmp5xxError::ReadFailed));
+  CHECK(fails_with(sensor.configure({}, Bmp5xxMode::Forced),
+                   Bmp5xxError::WriteUnset));
+  CHECK(fails_with(sensor.standby({}), Bmp5xxError::WriteUnset));
+  CHECK(fails_with(sensor.soft_reset(), Bmp5xxError::WriteUnset));
   const Bmp5xx unset({}, {.variant = Bmp5xxVariant::Bmp581,
                           .address = 0x46,
                           .chip_id = 0x50,
                           .rev_id = {}});
-  CHECK(unset.read_raw().error() == Bmp5xxError::IoUnset);
+  CHECK(fails_with(unset.read_raw(), Bmp5xxError::IoUnset));
 }
 
 void configure_order() {
@@ -317,8 +317,8 @@ void configure_order() {
   // The part is now measuring. configure() refuses and writes nothing.
   bus.writes.clear();
   CHECK(sensor.read_mode() == Bmp5xxMode::Normal);
-  CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
-        Bmp5xxError::NotStandby);
+  CHECK(fails_with(sensor.configure(kHighest, Bmp5xxMode::Forced),
+                   Bmp5xxError::NotStandby));
   CHECK(bus.writes.empty());
   CHECK(sensor.standby(kHighest).has_value());
   CHECK(bus.writes.size() == 1 && (bus.writes[0] == Write{0x37, 0xDC}));
@@ -326,8 +326,8 @@ void configure_order() {
   // An ODR above table 7 is refused before any bus traffic.
   bus.writes.clear();
   bus.reads.clear();
-  CHECK(sensor.configure(kTooFast, Bmp5xxMode::Normal).error() ==
-        Bmp5xxError::OdrTooFast);
+  CHECK(fails_with(sensor.configure(kTooFast, Bmp5xxMode::Normal),
+                   Bmp5xxError::OdrTooFast));
   CHECK(bus.writes.empty() && bus.reads.empty());
   // Forced mode ignores the ODR.
   CHECK(sensor.configure(kTooFast, Bmp5xxMode::Forced).has_value());
@@ -343,16 +343,16 @@ void configure_order() {
   bus.registers[0x47][Bmp5xx::kRegOdrConfig] = 0x70;
   bus.writes.clear();
   bus.fail_read_reg = 0x37;
-  CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
-        Bmp5xxError::ReadFailed);
+  CHECK(fails_with(sensor.configure(kHighest, Bmp5xxMode::Forced),
+                   Bmp5xxError::ReadFailed));
   bus.fail_read_reg = 0x30;
-  CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
-        Bmp5xxError::ReadFailed);
+  CHECK(fails_with(sensor.configure(kHighest, Bmp5xxMode::Forced),
+                   Bmp5xxError::ReadFailed));
   CHECK(bus.writes.empty());
   bus.fail_read_reg = -1;
   bus.fail_write_reg = 0x36;
-  CHECK(sensor.configure(kHighest, Bmp5xxMode::Forced).error() ==
-        Bmp5xxError::WriteFailed);
+  CHECK(fails_with(sensor.configure(kHighest, Bmp5xxMode::Forced),
+                   Bmp5xxError::WriteFailed));
   CHECK(bus.writes.size() == 3);
   bus.fail_write_reg = -1;
   bus.writes.clear();

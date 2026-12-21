@@ -308,17 +308,17 @@ void identify_each_variant() {
 
   // A BME680 at 0xD0 is not a BMx280.
   bus.registers[0x76][0xD0] = 0x61;
-  CHECK(Bme280::identify(bus.read_only(), 0x76).error() ==
-        Bme280Error::UnknownChipId);
+  CHECK(fails_with(Bme280::identify(bus.read_only(), 0x76),
+                   Bme280Error::UnknownChipId));
   // Wrong address, no callback and NACK.
   bus.reads.clear();
-  CHECK(Bme280::identify(bus.read_only(), 0x75).error() ==
-        Bme280Error::InvalidAddress);
+  CHECK(fails_with(Bme280::identify(bus.read_only(), 0x75),
+                   Bme280Error::InvalidAddress));
   CHECK(bus.reads.empty());
-  CHECK(Bme280::identify({}, 0x76).error() == Bme280Error::IoUnset);
+  CHECK(fails_with(Bme280::identify({}, 0x76), Bme280Error::IoUnset));
   bus.present[0x77] = false;
-  CHECK(Bme280::identify(bus.read_only(), 0x77).error() ==
-        Bme280Error::ReadFailed);
+  CHECK(fails_with(Bme280::identify(bus.read_only(), 0x77),
+                   Bme280Error::ReadFailed));
 }
 
 void read_full_measurement() {
@@ -393,37 +393,37 @@ void bus_failures() {
                        .chip_id = 0x60});
   // A short read or NACK in the second calibration block or the status.
   bus.fail_read_reg = Bme280::kRegCalibration1;
-  CHECK(sensor.read_calibration().error() == Bme280Error::ReadFailed);
+  CHECK(fails_with(sensor.read_calibration(), Bme280Error::ReadFailed));
   bus.fail_read_reg = Bme280::kRegStatus;
   bus.reads.clear();
-  CHECK(sensor.read_calibration().error() == Bme280Error::ReadFailed);
+  CHECK(fails_with(sensor.read_calibration(), Bme280Error::ReadFailed));
   CHECK(bus.reads.size() == 1);
   bus.fail_read_reg = Bme280::kRegData;
-  CHECK(sensor.read(kCalibration).error() == Bme280Error::ReadFailed);
+  CHECK(fails_with(sensor.read(kCalibration), Bme280Error::ReadFailed));
   bus.fail_read_reg = Bme280::kRegStatus;
-  CHECK(sensor.read_status().error() == Bme280Error::ReadFailed);
+  CHECK(fails_with(sensor.read_status(), Bme280Error::ReadFailed));
   bus.fail_read_reg = -1;
   bus.registers[0x76][Bme280::kRegStatus] = 0x09;
   const auto status = sensor.read_status();
   CHECK(status && status->measuring() && status->im_update());
   // While im_update is set the trimming words are not read at all.
   bus.reads.clear();
-  CHECK(sensor.read_calibration().error() == Bme280Error::NvmCopying);
+  CHECK(fails_with(sensor.read_calibration(), Bme280Error::NvmCopying));
   CHECK(bus.reads.size() == 1 && bus.reads[0].reg == 0xF3);
   // measuring alone does not block it. The blank NVM of this fake bus then
   // reads as calibration no part holds.
   bus.registers[0x76][Bme280::kRegStatus] = 0x08;
-  CHECK(sensor.read_calibration().error() == Bme280Error::InvalidCalibration);
+  CHECK(fails_with(sensor.read_calibration(), Bme280Error::InvalidCalibration));
   bus.set(0x76, Bme280::kRegCalibration0, kBlock0);
   bus.set(0x76, Bme280::kRegCalibration1, kBlock1);
   CHECK(sensor.read_calibration().has_value());
   // Writes need a write callback.
-  CHECK(sensor.configure({}, codecs::Bme280Mode::Forced).error() ==
-        Bme280Error::WriteUnset);
-  CHECK(sensor.soft_reset().error() == Bme280Error::WriteUnset);
+  CHECK(fails_with(sensor.configure({}, codecs::Bme280Mode::Forced),
+                   Bme280Error::WriteUnset));
+  CHECK(fails_with(sensor.soft_reset(), Bme280Error::WriteUnset));
   const Bme280 unset({}, {.variant = Bme280Variant::Bme280, .address = 0x76,
                           .chip_id = 0x60});
-  CHECK(unset.read_raw().error() == Bme280Error::IoUnset);
+  CHECK(fails_with(unset.read_raw(), Bme280Error::IoUnset));
 }
 
 void configure_order() {
@@ -453,8 +453,8 @@ void configure_order() {
   // A NACK stops the sequence at once.
   bus.writes.clear();
   bus.fail_write_reg = 0xF2;
-  CHECK(bme.configure(kUltraHigh, codecs::Bme280Mode::Normal).error() ==
-        Bme280Error::WriteFailed);
+  CHECK(fails_with(bme.configure(kUltraHigh, codecs::Bme280Mode::Normal),
+                   Bme280Error::WriteFailed));
   CHECK(bus.writes.size() == 2);
   bus.fail_write_reg = -1;
   bus.writes.clear();

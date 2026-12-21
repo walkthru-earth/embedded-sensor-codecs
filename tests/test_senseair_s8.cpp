@@ -144,9 +144,10 @@ void appendix_replies() {
   CHECK(SenseairS8::check_write_echo(replies[1], SenseairS8::kSpecialCommand,
                                      SenseairS8::kBackgroundCalibration)
             .has_value());
-  CHECK(SenseairS8::check_write_echo(replies[1], SenseairS8::kSpecialCommand,
-                                     SenseairS8::kZeroCalibration)
-            .error() == SenseairS8Error::UnexpectedReply);
+  CHECK(fails_with(SenseairS8::check_write_echo(replies[1],
+                                                SenseairS8::kSpecialCommand,
+                                                SenseairS8::kZeroCalibration),
+                   SenseairS8Error::UnexpectedReply));
 
   // Acknowledgement register with bit 5 set.
   replies = feed(parser, {0xFE, 0x03, 0x02, 0x00, 0x20, 0xAD, 0x88});
@@ -192,22 +193,23 @@ void wrong_replies() {
   CHECK(replies[0].kind == SenseairS8ReplyKind::Exception);
   CHECK(replies[0].function == 0x04);
   CHECK(replies[0].exception_code == SenseairS8::kIllegalDataAddress);
-  CHECK(SenseairS8::decode_values(replies[0]).error() ==
-        SenseairS8Error::Exception);
-  CHECK(SenseairS8::identify(replies[0]).error() == SenseairS8Error::Exception);
-  CHECK(SenseairS8::check_write_echo(replies[0], 0, 0).error() ==
-        SenseairS8Error::Exception);
+  CHECK(fails_with(SenseairS8::decode_values(replies[0]),
+                   SenseairS8Error::Exception));
+  CHECK(
+      fails_with(SenseairS8::identify(replies[0]), SenseairS8Error::Exception));
+  CHECK(fails_with(SenseairS8::check_write_echo(replies[0], 0, 0),
+                   SenseairS8Error::Exception));
 
   // A good frame that answers another request.
   replies = feed(parser, {0xFE, 0x04, 0x02, 0x01, 0x90, 0xAC, 0xD8});
-  CHECK(SenseairS8::decode_values(replies[0]).error() ==
-        SenseairS8Error::UnexpectedReply);
-  CHECK(SenseairS8::identify(replies[0]).error() ==
-        SenseairS8Error::UnexpectedReply);
-  CHECK(SenseairS8::decode_holding_register(replies[0]).error() ==
-        SenseairS8Error::UnexpectedReply);
-  CHECK(SenseairS8::check_write_echo(replies[0], 3, 1).error() ==
-        SenseairS8Error::UnexpectedReply);
+  CHECK(fails_with(SenseairS8::decode_values(replies[0]),
+                   SenseairS8Error::UnexpectedReply));
+  CHECK(fails_with(SenseairS8::identify(replies[0]),
+                   SenseairS8Error::UnexpectedReply));
+  CHECK(fails_with(SenseairS8::decode_holding_register(replies[0]),
+                   SenseairS8Error::UnexpectedReply));
+  CHECK(fails_with(SenseairS8::check_write_echo(replies[0], 3, 1),
+                   SenseairS8Error::UnexpectedReply));
 }
 
 void crc_failure_and_resync() {

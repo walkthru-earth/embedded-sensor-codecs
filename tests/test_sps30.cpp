@@ -356,7 +356,7 @@ void unset_io() {
   CHECK(!wake && wake.error() == Sps30Error::IoUnset);
   CHECK(bus.commands.empty());
   Sps30 empty(Sps30Io{});
-  CHECK(empty.data_ready().error() == Sps30Error::IoUnset);
+  CHECK(fails_with(empty.data_ready(), Sps30Error::IoUnset));
 }
 void identify_and_variant() {
   static_assert(std::to_underlying(codecs::Sps30Variant::Sps30) == 1);
@@ -401,14 +401,14 @@ void identify_and_variant() {
     FakeBus bus;
     Sps30 sensor(bus.io());
     bus.nack_write = true;
-    CHECK(sensor.identify().error() == Sps30Error::WriteNack);
+    CHECK(fails_with(sensor.identify(), Sps30Error::WriteNack));
   }
   {
     FakeBus bus;
     Sps30 sensor(bus.io());
     bus.reply({0x3030, 0x3038, 0x3030, 0x3030});
     bus.corrupt_byte = 11;
-    CHECK(sensor.identify().error() == Sps30Error::Crc);
+    CHECK(fails_with(sensor.identify(), Sps30Error::Crc));
   }
   {
     FakeBus bus;
@@ -416,7 +416,7 @@ void identify_and_variant() {
     bus.reply({0x3030, 0x3038, 0x3030, 0x3030});
     bus.reply({0x4142, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
     bus.replies.push_back({});
-    CHECK(sensor.identify().error() == Sps30Error::ReadNack);
+    CHECK(fails_with(sensor.identify(), Sps30Error::ReadNack));
   }
   CHECK(std::strcmp(codecs::sps30_error_name(Sps30Error::UnknownProduct),
                     "unknown-product") == 0);
@@ -459,10 +459,10 @@ void firmware_gates() {
     CHECK((sensor.firmware() == codecs::Sps30Version{1, 0}));
     CHECK(!sensor.supports(Sps30::kSleep));
     CHECK(sensor.supports(Sps30::kStartFanCleaning));
-    CHECK(sensor.sleep().error() == Sps30Error::NotSupported);
-    CHECK(sensor.wake_up().error() == Sps30Error::NotSupported);
-    CHECK(sensor.clear_device_status().error() == Sps30Error::NotSupported);
-    CHECK(sensor.read_device_status().error() == Sps30Error::NotSupported);
+    CHECK(fails_with(sensor.sleep(), Sps30Error::NotSupported));
+    CHECK(fails_with(sensor.wake_up(), Sps30Error::NotSupported));
+    CHECK(fails_with(sensor.clear_device_status(), Sps30Error::NotSupported));
+    CHECK(fails_with(sensor.read_device_status(), Sps30Error::NotSupported));
     CHECK(bus.commands.empty() && bus.writes.empty() && bus.delays.empty());
     // Commands of firmware 1.0 still go out.
     CHECK(sensor.stop_measurement().has_value());
@@ -479,7 +479,7 @@ void firmware_gates() {
     CHECK(read && read->major == 2 && read->minor == 1);
     CHECK((sensor.firmware() == codecs::Sps30Version{2, 1}));
     bus.commands.clear();
-    CHECK(sensor.read_device_status().error() == Sps30Error::NotSupported);
+    CHECK(fails_with(sensor.read_device_status(), Sps30Error::NotSupported));
     CHECK(bus.commands.empty());
     CHECK(sensor.clear_device_status().has_value());
     CHECK(sensor.sleep().has_value());
@@ -504,7 +504,7 @@ void firmware_gates() {
     Sps30 sensor(bus.io());
     identify_as(bus, sensor, 0x0100);
     bus.reply({0x5345, 0x4E35, 0x3500, 0x0000});
-    CHECK(sensor.identify().error() == Sps30Error::UnknownProduct);
+    CHECK(fails_with(sensor.identify(), Sps30Error::UnknownProduct));
     CHECK(!sensor.firmware().has_value());
     bus.commands.clear();
     CHECK(sensor.sleep().has_value());

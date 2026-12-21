@@ -230,11 +230,11 @@ void identify_without_variant() {
   // Measurements need a variant and send nothing without one.
   FakeBus quiet;
   Sgp4x undeclared(quiet.io());
-  CHECK(undeclared.measure().error() == Sgp4xError::VariantUndeclared);
-  CHECK(undeclared.execute_conditioning().error() ==
-        Sgp4xError::VariantUndeclared);
-  CHECK(undeclared.execute_self_test().error() ==
-        Sgp4xError::VariantUndeclared);
+  CHECK(fails_with(undeclared.measure(), Sgp4xError::VariantUndeclared));
+  CHECK(fails_with(undeclared.execute_conditioning(),
+                   Sgp4xError::VariantUndeclared));
+  CHECK(fails_with(undeclared.execute_self_test(),
+                   Sgp4xError::VariantUndeclared));
   CHECK(quiet.writes.empty() && quiet.reads == 0);
 }
 
@@ -267,10 +267,10 @@ void sgp41_measure_with_compensation() {
   CHECK((bus.delays == std::vector<std::uint32_t>{50}));
   // NaN never becomes a compensation input.
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  CHECK(codecs::sgp4x_compensation(nan, 25.0f).error() ==
-        Sgp4xError::OutOfRange);
-  CHECK(codecs::sgp4x_compensation(50.0f, nan).error() ==
-        Sgp4xError::OutOfRange);
+  CHECK(fails_with(codecs::sgp4x_compensation(nan, 25.0f),
+                   Sgp4xError::OutOfRange));
+  CHECK(fails_with(codecs::sgp4x_compensation(50.0f, nan),
+                   Sgp4xError::OutOfRange));
 }
 
 void sgp41_conditioning() {
@@ -286,7 +286,7 @@ void sgp41_conditioning() {
 
   FakeBus quiet;
   Sgp4x sgp40(quiet.io(), Sgp4xVariant::Sgp40);
-  CHECK(sgp40.execute_conditioning().error() == Sgp4xError::Unsupported);
+  CHECK(fails_with(sgp40.execute_conditioning(), Sgp4xError::Unsupported));
   CHECK(quiet.writes.empty() && quiet.reads == 0);
 }
 
@@ -301,7 +301,7 @@ void self_test_and_heater_off() {
     const auto failed = sensor.execute_self_test();
     CHECK(failed && !failed->voc_pass);
     bus.reply({0x1234});
-    CHECK(sensor.execute_self_test().error() == Sgp4xError::UnexpectedReply);
+    CHECK(fails_with(sensor.execute_self_test(), Sgp4xError::UnexpectedReply));
     CHECK((bus.writes[0] == Bytes{0x28, 0x0E}));
     CHECK((bus.delays == std::vector<std::uint32_t>{320, 320, 320}));
   }
@@ -324,21 +324,21 @@ void bus_failures() {
     FakeBus bus;
     Sgp4x sensor(bus.io(), Sgp4xVariant::Sgp40);
     bus.nack_write = true;
-    CHECK(sensor.measure().error() == Sgp4xError::WriteNack);
+    CHECK(fails_with(sensor.measure(), Sgp4xError::WriteNack));
     CHECK(bus.reads == 0 && bus.delays.empty());
   }
   {
     FakeBus bus;
     Sgp4x sensor(bus.io(), Sgp4xVariant::Sgp41);
     bus.nack_read = true;
-    CHECK(sensor.identify().error() == Sgp4xError::ReadNack);
+    CHECK(fails_with(sensor.identify(), Sgp4xError::ReadNack));
   }
   {
     // Two words asked, one sent.
     FakeBus bus;
     Sgp4x sensor(bus.io(), Sgp4xVariant::Sgp41);
     bus.reply({0x1234});
-    CHECK(sensor.measure().error() == Sgp4xError::ReadNack);
+    CHECK(fails_with(sensor.measure(), Sgp4xError::ReadNack));
   }
   {
     // A CRC error in any word of the serial number.
@@ -347,7 +347,7 @@ void bus_failures() {
       Sgp4x sensor(bus.io(), Sgp4xVariant::Sgp40);
       bus.reply({0x0001, 0x0002, 0x0003});
       bus.corrupt_byte = byte;
-      CHECK(sensor.identify().error() == Sgp4xError::Crc);
+      CHECK(fails_with(sensor.identify(), Sgp4xError::Crc));
     }
   }
   {
@@ -355,13 +355,13 @@ void bus_failures() {
     FakeBus bus;
     Sgp4x sensor(bus.io(), Sgp4xVariant::Sgp40);
     bus.reply_bytes({0xBE, 0xEF, 0x93});
-    CHECK(sensor.measure().error() == Sgp4xError::Crc);
+    CHECK(fails_with(sensor.measure(), Sgp4xError::Crc));
   }
   {
     Sgp4x sensor(Sgp4xIo{}, Sgp4xVariant::Sgp40);
-    CHECK(sensor.measure().error() == Sgp4xError::IoUnset);
-    CHECK(sensor.serial_number().error() == Sgp4xError::IoUnset);
-    CHECK(sensor.turn_heater_off().error() == Sgp4xError::IoUnset);
+    CHECK(fails_with(sensor.measure(), Sgp4xError::IoUnset));
+    CHECK(fails_with(sensor.serial_number(), Sgp4xError::IoUnset));
+    CHECK(fails_with(sensor.turn_heater_off(), Sgp4xError::IoUnset));
   }
 }
 

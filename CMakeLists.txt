@@ -96,6 +96,7 @@ else()
     endif()
 
     option(ENABLE_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+    option(ENABLE_LIBRARY_ASSERTIONS "Build with the standard library's own precondition checks" OFF)
 
     add_library(embedded_sensor_codecs STATIC ${embedded_sensor_codecs_sources})
     add_library(walkthru_earth::embedded_sensor_codecs ALIAS embedded_sensor_codecs)
@@ -111,6 +112,14 @@ else()
             -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
         target_link_options(embedded_sensor_codecs PUBLIC
             -fsanitize=address,undefined -fno-sanitize-recover=all)
+    endif()
+    # The sanitizers do not see .error() read on a std::expected that holds a
+    # value. These do, and abort. Each standard library ignores the other's
+    # macro.
+    if(ENABLE_LIBRARY_ASSERTIONS)
+        target_compile_definitions(embedded_sensor_codecs PUBLIC
+            _GLIBCXX_ASSERTIONS
+            _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
     endif()
     embedded_sensor_codecs_common(embedded_sensor_codecs)
 endif()
@@ -138,7 +147,8 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
                 test_scd4x test_scd30 test_senseair_s8 test_mhz19 test_module
                 test_sht4x test_sht3x test_sht2x test_hdc1080 test_aht2x
                 test_climate_identify test_bme280 test_bme68x test_bmp3xx
-                test_bmp5xx test_bosch_identify test_i2c_scan test_headers)
+                test_bmp5xx test_bosch_identify test_i2c_scan test_headers
+                test_check)
             embedded_sensor_codecs_test(${esc_test})
         endforeach()
         # The headers must hold up without exceptions and RTTI, as on device.

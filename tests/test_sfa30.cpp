@@ -166,16 +166,16 @@ void uart_acks_and_states() {
   CHECK(Sfa30Uart::check_ack(frames[0], Sfa30Uart::kStartMeasurement));
   CHECK(Sfa30Uart::check_ack(frames[1], Sfa30Uart::kStopMeasurement));
   CHECK(Sfa30Uart::check_ack(frames[2], Sfa30Uart::kDeviceReset));
-  CHECK(Sfa30Uart::check_ack(frames[0], Sfa30Uart::kStopMeasurement).error() ==
-        Sfa30Error::WrongCommand);
-  CHECK(Sfa30Uart::decode_values(frames[3]).error() == Sfa30Error::NoData);
-  CHECK(Sfa30Uart::check_ack(frames[4], Sfa30Uart::kStopMeasurement).error() ==
-        Sfa30Error::DeviceError);
+  CHECK(fails_with(Sfa30Uart::check_ack(frames[0], Sfa30Uart::kStopMeasurement),
+                   Sfa30Error::WrongCommand));
+  CHECK(fails_with(Sfa30Uart::decode_values(frames[3]), Sfa30Error::NoData));
+  CHECK(fails_with(Sfa30Uart::check_ack(frames[4], Sfa30Uart::kStopMeasurement),
+                   Sfa30Error::DeviceError));
   CHECK(frames[4].state == Sfa30Uart::kCodeNotAllowedNow);
-  CHECK(Sfa30Uart::decode_values(frames[0]).error() ==
-        Sfa30Error::WrongCommand);
-  CHECK(Sfa30Uart::decode_marking(frames[1]).error() ==
-        Sfa30Error::WrongCommand);
+  CHECK(fails_with(Sfa30Uart::decode_values(frames[0]),
+                   Sfa30Error::WrongCommand));
+  CHECK(fails_with(Sfa30Uart::decode_marking(frames[1]),
+                   Sfa30Error::WrongCommand));
   // The slave address is always 0 (4.2). Not in the datasheet, the values
   // reply with address 1, checksum ~(0x01 + 0x1E5) = ~0xE6 = 0x19.
   Sfa30UartParser other;
@@ -184,51 +184,53 @@ void uart_acks_and_states() {
   from_one[12] = 0x19;
   const auto addressed = feed(other, from_one);
   CHECK(addressed.size() == 1 && addressed[0].address == 1);
-  CHECK(Sfa30Uart::decode_values(addressed[0]).error() ==
-        Sfa30Error::WrongAddress);
+  CHECK(fails_with(Sfa30Uart::decode_values(addressed[0]),
+                   Sfa30Error::WrongAddress));
   Sfa30UartFrame ack_from_one = frames[0];
   ack_from_one.address = 1;
-  CHECK(Sfa30Uart::check_ack(ack_from_one, Sfa30Uart::kStartMeasurement)
-            .error() == Sfa30Error::WrongAddress);
+  CHECK(fails_with(
+      Sfa30Uart::check_ack(ack_from_one, Sfa30Uart::kStartMeasurement),
+      Sfa30Error::WrongAddress));
   CHECK(std::strcmp(codecs::sfa30_error_name(Sfa30Error::WrongAddress),
                     "wrong-address") == 0);
 
   // The error flag with the no data code is a device error.
   Sfa30UartFrame flagged = frames[3];
   flagged.state = Sfa30Uart::kStateErrorFlag | Sfa30Uart::kCodeNoData;
-  CHECK(Sfa30Uart::decode_values(flagged).error() == Sfa30Error::DeviceError);
+  CHECK(fails_with(Sfa30Uart::decode_values(flagged), Sfa30Error::DeviceError));
   // Wrong data lengths.
   Sfa30UartFrame short_values = frames[3];
   short_values.state = 0;
   short_values.length = 4;
-  CHECK(Sfa30Uart::decode_values(short_values).error() ==
-        Sfa30Error::BadLength);
+  CHECK(fails_with(Sfa30Uart::decode_values(short_values),
+                   Sfa30Error::BadLength));
   Sfa30UartFrame ack_with_data = frames[0];
   ack_with_data.length = 1;
-  CHECK(Sfa30Uart::check_ack(ack_with_data, Sfa30Uart::kStartMeasurement)
-            .error() == Sfa30Error::BadLength);
+  CHECK(fails_with(
+      Sfa30Uart::check_ack(ack_with_data, Sfa30Uart::kStartMeasurement),
+      Sfa30Error::BadLength));
   Sfa30UartFrame empty_marking{.address = 0,
                                .command = Sfa30Uart::kReadDeviceInformation,
                                .state = 0,
                                .length = 0,
                                .data = {}};
-  CHECK(Sfa30Uart::decode_marking(empty_marking).error() ==
-        Sfa30Error::BadLength);
+  CHECK(fails_with(Sfa30Uart::decode_marking(empty_marking),
+                   Sfa30Error::BadLength));
   empty_marking.length = 33;
-  CHECK(Sfa30Uart::decode_marking(empty_marking).error() ==
-        Sfa30Error::BadLength);
+  CHECK(fails_with(Sfa30Uart::decode_marking(empty_marking),
+                   Sfa30Error::BadLength));
   // A marking of only a NUL, or with no NUL, or with a control byte.
   empty_marking.length = 1;
-  CHECK(Sfa30Uart::decode_marking(empty_marking).error() ==
-        Sfa30Error::BadText);
+  CHECK(fails_with(Sfa30Uart::decode_marking(empty_marking),
+                   Sfa30Error::BadText));
   empty_marking.length = 2;
   empty_marking.data[0] = 'A';
   empty_marking.data[1] = 'B';
-  CHECK(Sfa30Uart::decode_marking(empty_marking).error() ==
-        Sfa30Error::BadText);
+  CHECK(fails_with(Sfa30Uart::decode_marking(empty_marking),
+                   Sfa30Error::BadText));
   empty_marking.data[1] = 0x09;
-  CHECK(Sfa30Uart::decode_marking(empty_marking).error() ==
-        Sfa30Error::BadText);
+  CHECK(fails_with(Sfa30Uart::decode_marking(empty_marking),
+                   Sfa30Error::BadText));
 }
 
 void uart_stream_resynchronizes() {
@@ -423,12 +425,12 @@ void i2c_identify() {
   CHECK(longest && longest->size == 31);
   // 32 characters leave no room for the NUL.
   bus.replies.push_back(marking_words("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"));
-  CHECK(sensor.identify().error() == Sfa30Error::BadText);
+  CHECK(fails_with(sensor.identify(), Sfa30Error::BadText));
   // An empty marking, and a control character.
   bus.replies.push_back(marking_words(""));
-  CHECK(sensor.identify().error() == Sfa30Error::BadText);
+  CHECK(fails_with(sensor.identify(), Sfa30Error::BadText));
   bus.replies.push_back(marking_words("AB\x01"));
-  CHECK(sensor.identify().error() == Sfa30Error::BadText);
+  CHECK(fails_with(sensor.identify(), Sfa30Error::BadText));
 }
 
 void i2c_measurement() {
@@ -457,21 +459,21 @@ void i2c_failures() {
     FakeBus bus;
     Sfa30 sensor(bus.io());
     bus.nack_write = true;
-    CHECK(sensor.identify().error() == Sfa30Error::WriteNack);
-    CHECK(sensor.start_measurement().error() == Sfa30Error::WriteNack);
+    CHECK(fails_with(sensor.identify(), Sfa30Error::WriteNack));
+    CHECK(fails_with(sensor.start_measurement(), Sfa30Error::WriteNack));
     CHECK(bus.reads == 0 && bus.delays.empty());
   }
   {
     FakeBus bus;
     Sfa30 sensor(bus.io());
     bus.nack_read = true;
-    CHECK(sensor.read_measured_values().error() == Sfa30Error::ReadNack);
+    CHECK(fails_with(sensor.read_measured_values(), Sfa30Error::ReadNack));
   }
   {
     FakeBus bus;
     Sfa30 sensor(bus.io());
     bus.reply({0x0063, 0x109A}); // short read
-    CHECK(sensor.read_measured_values().error() == Sfa30Error::ReadNack);
+    CHECK(fails_with(sensor.read_measured_values(), Sfa30Error::ReadNack));
   }
   for (const int byte : {2, 4, 8, 47}) {
     FakeBus bus;
@@ -483,14 +485,14 @@ void i2c_failures() {
     }
     bus.corrupt_byte = byte;
     if (byte == 47)
-      CHECK(sensor.identify().error() == Sfa30Error::Crc);
+      CHECK(fails_with(sensor.identify(), Sfa30Error::Crc));
     else
-      CHECK(sensor.read_measured_values().error() == Sfa30Error::Crc);
+      CHECK(fails_with(sensor.read_measured_values(), Sfa30Error::Crc));
   }
   {
     Sfa30 sensor(Sfa30Io{});
-    CHECK(sensor.identify().error() == Sfa30Error::IoUnset);
-    CHECK(sensor.stop_measurement().error() == Sfa30Error::IoUnset);
+    CHECK(fails_with(sensor.identify(), Sfa30Error::IoUnset));
+    CHECK(fails_with(sensor.stop_measurement(), Sfa30Error::IoUnset));
   }
   CHECK(std::strcmp(codecs::sfa30_error_name(Sfa30Error::NoData), "no-data") ==
         0);

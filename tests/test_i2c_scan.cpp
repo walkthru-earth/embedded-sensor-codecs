@@ -1624,8 +1624,8 @@ void unrecognized_answer() {
 
 void io_unset() {
   codecs::I2cScanIo io{};
-  CHECK(codecs::run_scan(*kDefault, io).error() ==
-        codecs::ScanRunError::IoUnset);
+  CHECK(fails_with(codecs::run_scan(*kDefault, io),
+                   codecs::ScanRunError::IoUnset));
   Bus bus;
   io = bus.io();
   io.write_read = nullptr;
@@ -1635,8 +1635,8 @@ void io_unset() {
   // A plan that stops a SEN6x needs the clock, since 0 is a valid time.
   io = bus.io(true);
   io.millis = nullptr;
-  CHECK(codecs::run_scan(*kWarm, io).error() ==
-        codecs::ScanRunError::ClockUnset);
+  CHECK(fails_with(codecs::run_scan(*kWarm, io),
+                   codecs::ScanRunError::ClockUnset));
   CHECK(bus.touched.empty());
   // Without that prepare the clock is not needed.
   CHECK(codecs::run_scan(*kDefault, io).has_value());

@@ -19,7 +19,7 @@ env:
 
 jobs:
   host-tests:
-    name: Host tests (${{ matrix.build_type }}, GCC 14, ASan + UBSan)
+    name: Host tests (${{ matrix.build_type }}, GCC 14, ASan + UBSan + library assertions)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -37,6 +37,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DBUILD_TESTING=ON
           -DENABLE_SANITIZERS=ON
+          -DENABLE_LIBRARY_ASSERTIONS=ON
       - name: Build
         run: cmake --build build --parallel
       - name: Test

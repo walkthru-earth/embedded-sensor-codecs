@@ -273,7 +273,7 @@ void unset_io() {
   // No start reached the bus, so the window stays closed.
   CHECK(bus.commands.empty());
   Sen6x empty(Sen6xIo{});
-  CHECK(empty.data_ready().error() == Sen6xError::IoUnset);
+  CHECK(fails_with(empty.data_ready(), Sen6xError::IoUnset));
   CHECK(std::strcmp(codecs::sen6x_error_name(Sen6xError::Crc), "crc") ==
          0);
 }

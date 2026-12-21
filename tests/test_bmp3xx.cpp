@@ -197,14 +197,14 @@ void identify_each_variant() {
   CHECK(no_rev && no_rev->variant == Bmp3xxVariant::Bmp390 && !no_rev->rev_id);
   bus.fail_read_reg = -1;
   bus.registers[0x77][0x00] = 0x58;
-  CHECK(Bmp3xx::identify(bus.read_only(), 0x77).error() ==
-        Bmp3xxError::UnknownChipId);
+  CHECK(fails_with(Bmp3xx::identify(bus.read_only(), 0x77),
+                   Bmp3xxError::UnknownChipId));
   bus.present[0x77] = false;
-  CHECK(Bmp3xx::identify(bus.read_only(), 0x77).error() ==
-        Bmp3xxError::ReadFailed);
-  CHECK(Bmp3xx::identify(bus.read_only(), 0x47).error() ==
-        Bmp3xxError::InvalidAddress);
-  CHECK(Bmp3xx::identify({}, 0x76).error() == Bmp3xxError::IoUnset);
+  CHECK(fails_with(Bmp3xx::identify(bus.read_only(), 0x77),
+                   Bmp3xxError::ReadFailed));
+  CHECK(fails_with(Bmp3xx::identify(bus.read_only(), 0x47),
+                   Bmp3xxError::InvalidAddress));
+  CHECK(fails_with(Bmp3xx::identify({}, 0x76), Bmp3xxError::IoUnset));
 }
 
 void read_full_measurement() {
@@ -249,19 +249,19 @@ void bus_failures() {
                                         .chip_id = 0x50,
                                         .rev_id = {}});
   bus.fail_read_reg = Bmp3xx::kRegCalibration;
-  CHECK(sensor.read_calibration().error() == Bmp3xxError::ReadFailed);
+  CHECK(fails_with(sensor.read_calibration(), Bmp3xxError::ReadFailed));
   bus.fail_read_reg = Bmp3xx::kRegStatus;
-  CHECK(sensor.read_raw().error() == Bmp3xxError::ReadFailed);
+  CHECK(fails_with(sensor.read_raw(), Bmp3xxError::ReadFailed));
   bus.fail_read_reg = Bmp3xx::kRegErr;
-  CHECK(sensor.read_error_register().error() == Bmp3xxError::ReadFailed);
-  CHECK(sensor.configure({}, codecs::Bmp3xxMode::Forced).error() ==
-        Bmp3xxError::WriteUnset);
-  CHECK(sensor.soft_reset().error() == Bmp3xxError::WriteUnset);
+  CHECK(fails_with(sensor.read_error_register(), Bmp3xxError::ReadFailed));
+  CHECK(fails_with(sensor.configure({}, codecs::Bmp3xxMode::Forced),
+                   Bmp3xxError::WriteUnset));
+  CHECK(fails_with(sensor.soft_reset(), Bmp3xxError::WriteUnset));
   const Bmp3xx unset({}, {.variant = Bmp3xxVariant::Bmp388,
                           .address = 0x76,
                           .chip_id = 0x50,
                           .rev_id = {}});
-  CHECK(unset.read_raw().error() == Bmp3xxError::IoUnset);
+  CHECK(fails_with(unset.read_raw(), Bmp3xxError::IoUnset));
 }
 
 void configure_order() {
@@ -281,8 +281,8 @@ void configure_order() {
   bus.writes.clear();
   auto fast = kUltraHigh;
   fast.odr = codecs::Bmp3xxOdr::Hz25;
-  CHECK(sensor.configure(fast, codecs::Bmp3xxMode::Normal).error() ==
-        Bmp3xxError::OdrTooFast);
+  CHECK(fails_with(sensor.configure(fast, codecs::Bmp3xxMode::Normal),
+                   Bmp3xxError::OdrTooFast));
   CHECK(bus.writes.empty());
   // The fastest rate fastest_odr() names is accepted, the next one is not.
   auto fastest = kUltraHigh;
@@ -291,16 +291,16 @@ void configure_order() {
   bus.writes.clear();
   fastest.odr = static_cast<codecs::Bmp3xxOdr>(
       std::to_underlying(fastest.odr) - 1);
-  CHECK(sensor.configure(fastest, codecs::Bmp3xxMode::Normal).error() ==
-        Bmp3xxError::OdrTooFast);
+  CHECK(fails_with(sensor.configure(fastest, codecs::Bmp3xxMode::Normal),
+                   Bmp3xxError::OdrTooFast));
   CHECK(bus.writes.empty());
   // Forced mode ignores odr.
   CHECK(sensor.configure(fast, codecs::Bmp3xxMode::Forced).has_value());
   CHECK(bus.writes.back() == (Write{0x1B, 0x13}));
   bus.writes.clear();
   bus.fail_write_reg = 0x1C;
-  CHECK(sensor.configure(kUltraHigh, codecs::Bmp3xxMode::Normal).error() ==
-        Bmp3xxError::WriteFailed);
+  CHECK(fails_with(sensor.configure(kUltraHigh, codecs::Bmp3xxMode::Normal),
+                   Bmp3xxError::WriteFailed));
   CHECK(bus.writes.size() == 2);
   bus.fail_write_reg = -1;
   bus.writes.clear();

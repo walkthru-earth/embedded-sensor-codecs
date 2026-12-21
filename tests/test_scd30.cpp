@@ -155,30 +155,30 @@ void identify_failures() {
     FakeBus bus;
     Scd30 sensor(bus.io());
     bus.nack_write = true;
-    CHECK(sensor.identify().error() == Scd30Error::WriteNack);
+    CHECK(fails_with(sensor.identify(), Scd30Error::WriteNack));
     CHECK(bus.delays.empty()); // no wait and no read after a NACK
   }
   {
     FakeBus bus;
     Scd30 sensor(bus.io());
     bus.nack_read = true;
-    CHECK(sensor.identify().error() == Scd30Error::ReadNack);
+    CHECK(fails_with(sensor.identify(), Scd30Error::ReadNack));
   }
   {
     FakeBus bus;
     Scd30 sensor(bus.io());
     bus.replies.push_back({0x03, 0x42});
-    CHECK(sensor.identify().error() == Scd30Error::ReadNack);
+    CHECK(fails_with(sensor.identify(), Scd30Error::ReadNack));
   }
   {
     FakeBus bus;
     Scd30 sensor(bus.io());
     bus.replies.push_back({0x03, 0x42, 0xF4});
-    CHECK(sensor.identify().error() == Scd30Error::Crc);
+    CHECK(fails_with(sensor.identify(), Scd30Error::Crc));
   }
   {
     Scd30 sensor(Scd30Io{});
-    CHECK(sensor.identify().error() == Scd30Error::IoUnset);
+    CHECK(fails_with(sensor.identify(), Scd30Error::IoUnset));
   }
 }
 
@@ -213,7 +213,7 @@ void continuous_measurement() {
   // One flipped CRC in the middle of the row fails the whole read.
   bus.replies.push_back({0x43, 0xDB, 0xCB, 0x8C, 0x2E, 0x8F, 0x41, 0xD9, 0x71,
                          0xE7, 0xFF, 0xF5, 0x42, 0x43, 0xBF, 0x3A, 0x1B, 0x74});
-  CHECK(sensor.read_measurement().error() == Scd30Error::Crc);
+  CHECK(fails_with(sensor.read_measurement(), Scd30Error::Crc));
 }
 
 // Section 1.4.4 says the status is 1 when a measurement waits. Any other
@@ -251,11 +251,12 @@ void settings() {
   CHECK(bus.writes.size() == 8);
 
   // Out of range arguments never reach the bus.
-  CHECK(sensor.trigger_continuous_measurement(500).error() ==
-        Scd30Error::OutOfRange);
-  CHECK(sensor.set_measurement_interval_s(0).error() == Scd30Error::OutOfRange);
-  CHECK(sensor.set_forced_recalibration_ppm(100).error() ==
-        Scd30Error::OutOfRange);
+  CHECK(fails_with(sensor.trigger_continuous_measurement(500),
+                   Scd30Error::OutOfRange));
+  CHECK(
+      fails_with(sensor.set_measurement_interval_s(0), Scd30Error::OutOfRange));
+  CHECK(fails_with(sensor.set_forced_recalibration_ppm(100),
+                   Scd30Error::OutOfRange));
   CHECK(bus.writes.size() == 8);
 }
 

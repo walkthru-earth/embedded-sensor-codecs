@@ -686,8 +686,8 @@ void gating_by_variant() {
     CHECK(altitude.has_value() == layout.groups.co2);
     CHECK(asc.has_value() == layout.groups.co2);
     if (!layout.groups.co2) {
-      CHECK(altitude.error() == Sen6xError::NotSupported);
-      CHECK(asc.error() == Sen6xError::NotSupported);
+      CHECK(fails_with(altitude, Sen6xError::NotSupported));
+      CHECK(fails_with(asc, Sen6xError::NotSupported));
     }
 
     std::vector<std::uint16_t> expected;

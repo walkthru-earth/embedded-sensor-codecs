@@ -110,25 +110,26 @@ void identify() {
   // Another device id stops before 0xFE.
   FakeBus other;
   other.reply(0x40, {0x22, 0x60});
-  CHECK(Hdc1080::identify(other.io()).error() == Hdc1080Error::Unrecognized);
+  CHECK(fails_with(Hdc1080::identify(other.io()), Hdc1080Error::Unrecognized));
   CHECK(other.writes.size() == 1);
 
   FakeBus maker;
   maker.reply(0x40, {0x10, 0x50});
   maker.reply(0x40, {0x00, 0x00});
-  CHECK(Hdc1080::identify(maker.io()).error() == Hdc1080Error::Unrecognized);
+  CHECK(fails_with(Hdc1080::identify(maker.io()), Hdc1080Error::Unrecognized));
 
   FakeBus absent;
   absent.absent = {0x40};
-  CHECK(Hdc1080::identify(absent.io()).error() == Hdc1080Error::WriteNack);
+  CHECK(fails_with(Hdc1080::identify(absent.io()), Hdc1080Error::WriteNack));
   FakeBus silent;
-  CHECK(Hdc1080::identify(silent.io()).error() == Hdc1080Error::ReadNack);
+  CHECK(fails_with(Hdc1080::identify(silent.io()), Hdc1080Error::ReadNack));
   FakeBus serial_nack;
   serial_nack.reply(0x40, {0x10, 0x50});
   serial_nack.reply(0x40, {0x54, 0x49});
-  CHECK(Hdc1080::identify(serial_nack.io()).error() == Hdc1080Error::ReadNack);
-  CHECK(Hdc1080::identify(codecs::ClimateIo{}).error() ==
-        Hdc1080Error::IoUnset);
+  CHECK(
+      fails_with(Hdc1080::identify(serial_nack.io()), Hdc1080Error::ReadNack));
+  CHECK(fails_with(Hdc1080::identify(codecs::ClimateIo{}),
+                   Hdc1080Error::IoUnset));
 }
 
 void measure_and_config() {
@@ -143,13 +144,13 @@ void measure_and_config() {
   CHECK(bus.read_lengths.back() == 4);
 
   // Not ready: the read NACKs, then read_result() succeeds.
-  CHECK(sensor.measure().error() == Hdc1080Error::ReadNack);
+  CHECK(fails_with(sensor.measure(), Hdc1080Error::ReadNack));
   bus.reply(0x40, {0x60, 0x00, 0x80, 0x00});
   CHECK(sensor.read_result());
   bus.nack_next_write();
-  CHECK(sensor.measure().error() == Hdc1080Error::WriteNack);
+  CHECK(fails_with(sensor.measure(), Hdc1080Error::WriteNack));
   bus.reply(0x40, {0x60, 0x00, 0x80});
-  CHECK(sensor.measure().error() == Hdc1080Error::ReadNack); // short read
+  CHECK(fails_with(sensor.measure(), Hdc1080Error::ReadNack)); // short read
 
   bus.reply(0x40, {0x18, 0x00});
   const auto config = sensor.read_config();
@@ -167,12 +168,12 @@ void measure_and_config() {
   CHECK((bus.writes.back().bytes == Bytes{0x02, 0x80, 0x00}));
   CHECK((bus.delays == std::vector<std::uint32_t>{15}));
   bus.nack_next_write();
-  CHECK(sensor.soft_reset().error() == Hdc1080Error::WriteNack);
+  CHECK(fails_with(sensor.soft_reset(), Hdc1080Error::WriteNack));
 
   Hdc1080 unset(codecs::ClimateIo{});
-  CHECK(unset.measure().error() == Hdc1080Error::IoUnset);
-  CHECK(unset.read_config().error() == Hdc1080Error::IoUnset);
-  CHECK(unset.soft_reset().error() == Hdc1080Error::IoUnset);
+  CHECK(fails_with(unset.measure(), Hdc1080Error::IoUnset));
+  CHECK(fails_with(unset.read_config(), Hdc1080Error::IoUnset));
+  CHECK(fails_with(unset.soft_reset(), Hdc1080Error::IoUnset));
 }
 
 } // namespace
