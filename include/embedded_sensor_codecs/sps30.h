@@ -20,12 +20,23 @@
 // Only the IEEE754 float output format (0x03, datasheet 4.3) is started and
 // decoded. The unsigned 16-bit format needs firmware 2.0 and has another
 // layout, so it would get its own decode, never a shared one.
+//
+// Firmware gating (table 8, column "min. required Firmware"). Sleep, Wake-up
+// and Clear Device Status Register need firmware 2.0, Read Device Status
+// Register needs 2.2. The datasheet does not say what older firmware does
+// with them. Once version() or identify() has read the firmware version, the
+// driver keeps it and returns Sps30Error::NotSupported with no bus traffic
+// for a command below its version. Without a stored version these four calls
+// are not gated, as in 1.1.0, the way Sen6x leaves its 1.1.0 calls ungated
+// before identify(). Every identify() first forgets the stored version, so a
+// failed identify() leaves them ungated again.
 
 #include "embedded_sensor_codecs/sensirion_crc.h"
 #include "embedded_sensor_codecs/version.h"
 
 #include <array>
 #include <bit>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -59,6 +70,9 @@ enum class [[nodiscard]] Sps30Error : std::uint8_t {
   // The product type read cleanly but is not "00080000". identify() never
   // guesses.
   UnknownProduct = 6,
+  // The stored firmware version is below the one table 8 gives for this
+  // command. Nothing was sent.
+  NotSupported = 7,
 };
 
 [[nodiscard]] constexpr const char *
@@ -76,6 +90,8 @@ sps30_error_name(Sps30Error error) noexcept {
     return "bad-text";
   case Sps30Error::UnknownProduct:
     return "unknown-product";
+  case Sps30Error::NotSupported:
+    return "not-supported";
   }
   return "unknown";
 }
@@ -114,11 +130,23 @@ sps30_capabilities(Sps30Variant variant) noexcept {
   return {};
 }
 
-// One pointer address and its execution time from datasheet table 8, in
-// milliseconds. 0 where the table gives none.
+// Firmware version, 0xD100, datasheet 6.3.10. Compares major first, then
+// minor.
+struct Sps30Version {
+  std::uint8_t major = 0;
+  std::uint8_t minor = 0;
+
+  constexpr auto operator<=>(const Sps30Version &) const = default;
+};
+
+// One pointer address, its execution time from datasheet table 8 in
+// milliseconds, 0 where the table gives none, and the firmware table 8
+// requires. {0, 0} means no gate, for the rows table 8 marks V1.0, the first
+// firmware, and for Read Product Type, where it gives none.
 struct Sps30Command {
   std::uint16_t id = 0;
   std::uint16_t execution_ms = 0;
+  Sps30Version min_firmware{};
 };
 
 // Measured values in the float format, 0x0300, datasheet 4.3. Each quantity
@@ -170,12 +198,6 @@ struct Sps30Status {
   [[nodiscard]] constexpr bool error() const noexcept {
     return (raw & kErrors) != 0;
   }
-};
-
-// Firmware version, 0xD100, datasheet 6.3.10.
-struct Sps30Version {
-  std::uint8_t major = 0;
-  std::uint8_t minor = 0;
 };
 
 // A string reply (product type or serial number), up to 32 printable ASCII
@@ -237,23 +259,23 @@ public:
   // Product type string, datasheet 6.3.9.
   static constexpr std::string_view kProductType = "00080000";
 
-  // Datasheet table 8. The minimum firmware is in each call's comment.
-  static constexpr Sps30Command kStartMeasurement{0x0010, 20};
-  static constexpr Sps30Command kStopMeasurement{0x0104, 20};
-  static constexpr Sps30Command kReadDataReady{0x0202, 0};
-  static constexpr Sps30Command kReadMeasuredValues{0x0300, 0};
-  static constexpr Sps30Command kSleep{0x1001, 5};
-  static constexpr Sps30Command kWakeUp{0x1103, 5};
-  static constexpr Sps30Command kStartFanCleaning{0x5607, 5};
+  // Datasheet table 8, with its minimum firmware where that is above V1.0.
+  static constexpr Sps30Command kStartMeasurement{0x0010, 20, {}};
+  static constexpr Sps30Command kStopMeasurement{0x0104, 20, {}};
+  static constexpr Sps30Command kReadDataReady{0x0202, 0, {}};
+  static constexpr Sps30Command kReadMeasuredValues{0x0300, 0, {}};
+  static constexpr Sps30Command kSleep{0x1001, 5, {2, 0}};
+  static constexpr Sps30Command kWakeUp{0x1103, 5, {2, 0}};
+  static constexpr Sps30Command kStartFanCleaning{0x5607, 5, {}};
   // Firmware 1.0 needs up to 5 ms before the read, firmware 2.2 none.
-  static constexpr Sps30Command kReadAutoCleaningInterval{0x8004, 5};
-  static constexpr Sps30Command kWriteAutoCleaningInterval{0x8004, 20};
-  static constexpr Sps30Command kReadProductType{0xD002, 0};
-  static constexpr Sps30Command kReadSerialNumber{0xD033, 0};
-  static constexpr Sps30Command kReadVersion{0xD100, 0};
-  static constexpr Sps30Command kReadDeviceStatus{0xD206, 0};
-  static constexpr Sps30Command kClearDeviceStatus{0xD210, 5};
-  static constexpr Sps30Command kDeviceReset{0xD304, 100};
+  static constexpr Sps30Command kReadAutoCleaningInterval{0x8004, 5, {}};
+  static constexpr Sps30Command kWriteAutoCleaningInterval{0x8004, 20, {}};
+  static constexpr Sps30Command kReadProductType{0xD002, 0, {}};
+  static constexpr Sps30Command kReadSerialNumber{0xD033, 0, {}};
+  static constexpr Sps30Command kReadVersion{0xD100, 0, {}};
+  static constexpr Sps30Command kReadDeviceStatus{0xD206, 0, {2, 2}};
+  static constexpr Sps30Command kClearDeviceStatus{0xD210, 5, {2, 0}};
+  static constexpr Sps30Command kDeviceReset{0xD304, 100, {}};
 
   explicit constexpr Sps30(const Sps30Io &io) noexcept : io_(io) {}
 
@@ -261,6 +283,9 @@ public:
   // (0xD002) must be "00080000", the identifier datasheet 6.3.9 recommends.
   // Then the serial number (0xD033) and the firmware version (0xD100). Any
   // other clean product type is UnknownProduct, and nothing more is read.
+  // It first forgets the stored firmware version, and on success it stores
+  // the one it read, which then gates the commands table 8 ties to a
+  // firmware (see the top of this file).
   //
   // Sleep turns the SPS30 I2C interface off, datasheet 6.3.5, so a sleeping
   // SPS30 fails identify(), most likely with WriteNack. identify() does not
@@ -280,6 +305,8 @@ public:
   // identify() only on a bus where nothing but an SPS30 or a SEN5x sits at
   // 0x69.
   [[nodiscard]] std::expected<Sps30Identity, Sps30Error> identify() noexcept {
+    firmware_known_ = false;
+    firmware_ = {};
     const auto type = product_type();
     if (!type)
       return std::unexpected(type.error());
@@ -329,7 +356,7 @@ public:
   }
 
   // Idle mode only, firmware 2.0. The I2C interface turns off until
-  // wake_up(), datasheet 6.3.5.
+  // wake_up(), datasheet 6.3.5. NotSupported below a stored 2.0.
   [[nodiscard]] std::expected<void, Sps30Error> sleep() noexcept {
     return send(kSleep);
   }
@@ -345,9 +372,10 @@ public:
   // it executes one, so the driver waits the 5 ms execution time before the
   // second write. That stays well inside kWakeWindowMs. The second write
   // must be acknowledged. Your write callback must return within that window.
+  // NotSupported below a stored 2.0, before either write.
   [[nodiscard]] std::expected<void, Sps30Error> wake_up() noexcept {
-    if (!io_ready())
-      return std::unexpected(Sps30Error::IoUnset);
+    if (const auto ok = check(kWakeUp); !ok)
+      return ok;
     const auto bytes = encode_pointer(kWakeUp.id);
     static_cast<void>(io_.write(io_.context, kAddress, bytes));
     wait(kWakeUp);
@@ -397,16 +425,35 @@ public:
     return decode_text(*words);
   }
 
-  // Firmware 1.0, datasheet 6.3.10.
+  // Firmware 1.0, datasheet 6.3.10. Also stores the version for the
+  // firmware gates.
   [[nodiscard]] std::expected<Sps30Version, Sps30Error> version() noexcept {
     const auto words = read_words<1>(kReadVersion);
     if (!words)
       return std::unexpected(words.error());
-    return Sps30Version{.major = static_cast<std::uint8_t>((*words)[0] >> 8),
-                        .minor = static_cast<std::uint8_t>((*words)[0])};
+    const Sps30Version read{.major = static_cast<std::uint8_t>((*words)[0] >> 8),
+                            .minor = static_cast<std::uint8_t>((*words)[0])};
+    firmware_ = read;
+    firmware_known_ = true;
+    return read;
   }
 
-  // Firmware 2.2, datasheet 6.3.11.
+  // The version the last successful version() read, since the last
+  // identify(). Empty when none did.
+  [[nodiscard]] constexpr std::optional<Sps30Version>
+  firmware() const noexcept {
+    if (!firmware_known_)
+      return std::nullopt;
+    return firmware_;
+  }
+
+  // True when the driver would send `command`. False only when a stored
+  // firmware version is below the one table 8 gives for it.
+  [[nodiscard]] constexpr bool supports(Sps30Command command) const noexcept {
+    return !firmware_known_ || firmware_ >= command.min_firmware;
+  }
+
+  // Firmware 2.2, datasheet 6.3.11. NotSupported below a stored 2.2.
   [[nodiscard]] std::expected<Sps30Status, Sps30Error>
   read_device_status() noexcept {
     const auto words = read_words<2>(kReadDeviceStatus);
@@ -415,7 +462,7 @@ public:
     return Sps30Status{.raw = join(*words)};
   }
 
-  // Firmware 2.0, datasheet 6.3.12.
+  // Firmware 2.0, datasheet 6.3.12. NotSupported below a stored 2.0.
   [[nodiscard]] std::expected<void, Sps30Error> clear_device_status() noexcept {
     return send(kClearDeviceStatus);
   }
@@ -547,11 +594,21 @@ private:
       io_.delay_ms(io_.context, command.execution_ms);
   }
 
+  // Nothing reaches the bus for a command the stored firmware is too old for.
+  [[nodiscard]] std::expected<void, Sps30Error>
+  check(Sps30Command command) const noexcept {
+    if (!io_ready())
+      return std::unexpected(Sps30Error::IoUnset);
+    if (!supports(command))
+      return std::unexpected(Sps30Error::NotSupported);
+    return {};
+  }
+
   // Writes the pointer and waits its execution time.
   [[nodiscard]] std::expected<void, Sps30Error>
   send(Sps30Command command) noexcept {
-    if (!io_ready())
-      return std::unexpected(Sps30Error::IoUnset);
+    if (const auto ok = check(command); !ok)
+      return ok;
     if (!io_.write(io_.context, kAddress, encode_pointer(command.id)))
       return std::unexpected(Sps30Error::WriteNack);
     wait(command);
@@ -563,8 +620,8 @@ private:
   [[nodiscard]] std::expected<void, Sps30Error>
   send_words(Sps30Command command,
              const std::array<std::uint16_t, N> &words) noexcept {
-    if (!io_ready())
-      return std::unexpected(Sps30Error::IoUnset);
+    if (const auto ok = check(command); !ok)
+      return ok;
     if (!io_.write(io_.context, kAddress, encode_write(command.id, words)))
       return std::unexpected(Sps30Error::WriteNack);
     wait(command);
@@ -584,6 +641,10 @@ private:
   }
 
   Sps30Io io_;
+  // The stored firmware version. Plain value-initialized fields, as in
+  // Sen6x.
+  bool firmware_known_ = false;
+  Sps30Version firmware_{};
 };
 
 } // namespace embedded_sensor_codecs

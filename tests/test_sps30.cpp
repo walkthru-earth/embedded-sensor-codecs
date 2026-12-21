@@ -421,6 +421,96 @@ void identify_and_variant() {
   CHECK(std::strcmp(codecs::sps30_error_name(Sps30Error::UnknownProduct),
                     "unknown-product") == 0);
 }
+// Table 8 ties Sleep, Wake-up and Clear Device Status Register to firmware 2.0
+// and Read Device Status Register to 2.2. A stored version below that gate
+// returns NotSupported with no bus traffic. No stored version leaves the 1.1.0
+// calls ungated, and every identify() forgets the version first.
+void firmware_gates() {
+  static_assert(Sps30::kSleep.min_firmware == codecs::Sps30Version{2, 0});
+  static_assert(Sps30::kWakeUp.min_firmware == codecs::Sps30Version{2, 0});
+  static_assert(Sps30::kClearDeviceStatus.min_firmware ==
+                codecs::Sps30Version{2, 0});
+  static_assert(Sps30::kReadDeviceStatus.min_firmware ==
+                codecs::Sps30Version{2, 2});
+  static_assert(Sps30::kStartMeasurement.min_firmware ==
+                codecs::Sps30Version{});
+  static_assert(codecs::Sps30Version{1, 9} < codecs::Sps30Version{2, 0});
+  static_assert(codecs::Sps30Version{2, 1} < codecs::Sps30Version{2, 2});
+  static_assert(codecs::Sps30Version{3, 0} > codecs::Sps30Version{2, 2});
+
+  const auto identify_as = [](FakeBus &bus, Sps30 &sensor,
+                              std::uint16_t version) {
+    bus.reply({0x3030, 0x3038, 0x3030, 0x3030});
+    bus.reply({0x4142, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    bus.reply({version});
+    const auto identity = sensor.identify();
+    CHECK(identity.has_value());
+    bus.commands.clear();
+    bus.writes.clear();
+    bus.delays.clear();
+  };
+
+  // Firmware 1.0 from identify(). Every gated call is refused before the bus.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    CHECK(!sensor.firmware().has_value());
+    identify_as(bus, sensor, 0x0100);
+    CHECK((sensor.firmware() == codecs::Sps30Version{1, 0}));
+    CHECK(!sensor.supports(Sps30::kSleep));
+    CHECK(sensor.supports(Sps30::kStartFanCleaning));
+    CHECK(sensor.sleep().error() == Sps30Error::NotSupported);
+    CHECK(sensor.wake_up().error() == Sps30Error::NotSupported);
+    CHECK(sensor.clear_device_status().error() == Sps30Error::NotSupported);
+    CHECK(sensor.read_device_status().error() == Sps30Error::NotSupported);
+    CHECK(bus.commands.empty() && bus.writes.empty() && bus.delays.empty());
+    // Commands of firmware 1.0 still go out.
+    CHECK(sensor.stop_measurement().has_value());
+    CHECK((bus.commands == std::vector<std::uint16_t>{0x0104}));
+    CHECK(std::strcmp(codecs::sps30_error_name(Sps30Error::NotSupported),
+                      "not-supported") == 0);
+  }
+  // Firmware 2.1 from version(). The 2.0 calls go out, 0xD206 does not.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    bus.reply({0x0201});
+    const auto read = sensor.version();
+    CHECK(read && read->major == 2 && read->minor == 1);
+    CHECK((sensor.firmware() == codecs::Sps30Version{2, 1}));
+    bus.commands.clear();
+    CHECK(sensor.read_device_status().error() == Sps30Error::NotSupported);
+    CHECK(bus.commands.empty());
+    CHECK(sensor.clear_device_status().has_value());
+    CHECK(sensor.sleep().has_value());
+    CHECK(sensor.wake_up().has_value());
+    CHECK((bus.commands ==
+           std::vector<std::uint16_t>{0xD210, 0x1001, 0x1103, 0x1103}));
+  }
+  // Firmware 2.2 opens 0xD206.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    identify_as(bus, sensor, 0x0202);
+    bus.reply({0x0000, 0x0010});
+    const auto status = sensor.read_device_status();
+    CHECK(status && status->fan_error());
+    CHECK((bus.commands == std::vector<std::uint16_t>{0xD206}));
+  }
+  // identify() forgets the version first. One that fails before the version
+  // read leaves the calls ungated, as in 1.1.0.
+  {
+    FakeBus bus;
+    Sps30 sensor(bus.io());
+    identify_as(bus, sensor, 0x0100);
+    bus.reply({0x5345, 0x4E35, 0x3500, 0x0000});
+    CHECK(sensor.identify().error() == Sps30Error::UnknownProduct);
+    CHECK(!sensor.firmware().has_value());
+    bus.commands.clear();
+    CHECK(sensor.sleep().has_value());
+    CHECK((bus.commands == std::vector<std::uint16_t>{0x1001}));
+  }
+}
 } // namespace
 
 int main() {
@@ -432,5 +522,6 @@ int main() {
   cleaning_and_identity();
   unset_io();
   identify_and_variant();
+  firmware_gates();
   return 0;
 }

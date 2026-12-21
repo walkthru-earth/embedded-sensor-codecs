@@ -178,6 +178,12 @@ if(NOT ESP_PLATFORM AND CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         embedded_sensor_codecs_refused(sen5x_short_word
             "span<const unsigned char, 3>")
         embedded_sensor_codecs_refused(sen5x_long_text "decode_text")
+        embedded_sensor_codecs_refused(sen5x_descriptor_wrong_bit
+            "static assertion failed.*sen5x_descriptor_table_inconsistent")
+        embedded_sensor_codecs_refused(sen5x_descriptor_repeated_variant
+            "static assertion failed.*sen5x_descriptor_table_inconsistent")
+        embedded_sensor_codecs_refused(sen5x_descriptor_members_mismatch
+            "static assertion failed.*sen5x_descriptor_table_inconsistent")
         embedded_sensor_codecs_refused(sgp4x_dropped_result "nodiscard")
         embedded_sensor_codecs_refused(sfa30_dropped_result "nodiscard")
         embedded_sensor_codecs_refused(ens160_dropped_result "nodiscard")
