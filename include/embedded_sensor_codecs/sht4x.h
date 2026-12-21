@@ -138,10 +138,13 @@ public:
   static constexpr std::uint32_t kSoftResetMs = 1;
   // The heater may be on for at most 10 % of the time, datasheet table 9.
   static constexpr std::uint8_t kHeaterMaxDutyPercent = 10;
-  // The datasheet gives no reply time for the serial number command. 1 ms is
-  // a project choice, the same bound as power-up and soft reset. A sensor
+  // The datasheet gives no reply time for the serial number command (4.7
+  // and table 8). Sensirion's own embedded-i2c-sht4x driver waits 10 ms
+  // after 0x89 (sht4x_i2c.c line 436 at commit 1b6d714), and so does
+  // Adafruit_SHT4x (Adafruit_SHT4x.cpp line 99 at commit 76a06ed). This
+  // header takes the same 10 ms. Only the number is taken, no code. A sensor
   // that is not ready NACKs the read, datasheet 4.1.
-  static constexpr std::uint16_t kSerialWaitMs = 1;
+  static constexpr std::uint16_t kSerialWaitMs = 10;
 
   // Datasheet tables 5 and 8. Waits are the table 5 maximum rounded up. A
   // heater command waits the heater-on maximum plus the high repeatability

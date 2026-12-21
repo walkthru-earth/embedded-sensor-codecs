@@ -48,6 +48,16 @@ static_assert(Sht4x::measure_command(codecs::Sht4xPrecision::Medium).id ==
               0xF6);
 static_assert(Sht4x::measure_command(codecs::Sht4xPrecision::Low).id == 0xE0);
 static_assert(Sht4x::kMeasureHigh.wait_ms >= 9);
+// Every row of table 8 with its wait. 8.3, 4.5 and 1.6 ms rounded up, the
+// serial number wait of embedded-i2c-sht4x and the 1 ms soft reset.
+static_assert(Sht4x::kMeasureHigh.id == 0xFD &&
+              Sht4x::kMeasureHigh.wait_ms == 9);
+static_assert(Sht4x::kMeasureMedium.id == 0xF6 &&
+              Sht4x::kMeasureMedium.wait_ms == 5);
+static_assert(Sht4x::kMeasureLow.id == 0xE0 && Sht4x::kMeasureLow.wait_ms == 2);
+static_assert(Sht4x::kReadSerial.id == 0x89 &&
+              Sht4x::kReadSerial.wait_ms == 10);
+static_assert(Sht4x::kSoftReset.id == 0x94 && Sht4x::kSoftReset.wait_ms == 1);
 using codecs::Sht4xHeaterPower;
 using codecs::Sht4xHeaterPulse;
 static_assert(Sht4x::heater_command(Sht4xHeaterPower::Power200mW,
@@ -107,7 +117,8 @@ void identify_every_address() {
     CHECK(bus.writes.size() == 2);
     CHECK((bus.writes[0].bytes == Bytes{0x89}));
     CHECK(bus.writes[0].address == address);
-    CHECK((bus.delays == std::vector<std::uint32_t>{1, 1}));
+    // 10 ms after each 0x89, the wait Sensirion's embedded-i2c-sht4x uses.
+    CHECK((bus.delays == std::vector<std::uint32_t>{10, 10}));
   }
 }
 
@@ -185,6 +196,8 @@ void measure_and_heater() {
   bus.reply(0x44, sensirion_words({0xABCD, 0x0123}));
   const auto serial = sensor.read_serial();
   CHECK(serial && *serial == 0xABCD0123u);
+  CHECK((bus.writes.back().bytes == Bytes{0x89}));
+  CHECK(bus.delays.back() == 10);
 
   Sht4x wrong(bus.io(), 0x38);
   CHECK(wrong.measure().error() == Sht4xError::BadAddress);
