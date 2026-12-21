@@ -55,7 +55,7 @@ The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. lib
 | `climate_identify.h` | Shared addresses 0x40, 0x44, 0x45, 0x46 | `identify_0x40()`, `identify_0x44()`, `identify_0x45()` and `identify_0x46()`, which name the family at an address with read-only commands |
 | `ltr553.h` | Lite-On LTR-553ALS-WA | Read-only `identify()`, setup and raw ALS and proximity counts with validity, freshness and saturation flags |
 | `max17048.h` | Analog Devices MAX17048 | VCELL and SOC with per field plausibility, the diagnostic registers, and the one write it makes, clearing the reset indicator |
-| `bosch_common.h` | Bosch Sensortec sensors | `BoschIo`, the read and write callbacks shared by the Bosch headers, and checked 64-bit arithmetic for the integer formulas |
+| `bosch_common.h` | Bosch Sensortec sensors | `BoschIo`, the read and write callbacks shared by the Bosch headers, checked 64-bit arithmetic for the integer formulas, the reported temperature and pressure range and the blank calibration checks |
 | `bme280.h` | Bosch BMP280, BME280 | Chip id, trim words, the datasheet integer compensation of temperature, pressure and humidity, typed oversampling, filter and standby, forced and normal mode, typical and maximum measurement time |
 | `bme68x.h` | Bosch BME680, BME688 | Chip id and variant id, trim words, the integer compensation of temperature, pressure and humidity, gas resistance in ohms with the formula of each part, heater temperature and duration codes, forced mode. No BSEC and no IAQ index |
 | `bmp3xx.h` | Bosch BMP388, BMP390 | Chip id and the BMP390 revision id, trim words, the datasheet float compensation, typed oversampling, output data rate and filter, forced and normal mode, typical conversion time per part |
@@ -442,6 +442,10 @@ void sample_bme280() {
 }
 ```
 
+`read()` decodes the data registers as they are. It does not check the BMx280 `measuring` bit, the BME68x `new_data` bit, the BMP3xx `drdy` bits or the BMP5xx `drdy_data_reg` status, so wait the measurement time or poll them before you call it.
+
+`read_calibration()` refuses trim words that no real part holds with `InvalidCalibration`. That is par_t1 or par_p1 at 0x0000 or 0xFFFF (par_t1 or par_t2 on the BMP3xx), which is what a blank NVM or a stuck bus gives, and a BME280 humidity block of all 0x00 or all 0xFF. On the BMx280 it reads the status register first and returns `NvmCopying` while `im_update` is set. `decode()` reports a temperature or pressure only inside the operating range of the part widened by 5 °C and 50 hPa, -45 to 90 °C and 250 to 1150 hPa, or 250 to 1300 hPa on the BMP3xx and BMP5xx. It sets `out_of_range` when it drops a value, and a temperature out of range drops the pressure and humidity computed from it. Humidity is not judged by this rule and is still clamped to 0 to 100 %RH as before. The Bosch BME280 and BMP3 Sensor APIs clamp temperature and pressure to the range instead, which turns a fault into a plausible number, and the BME68x and BMP5 APIs pass them through unchecked. A BME68x heater target above 400 °C is refused with `HeaterTargetTooHigh`, where the Bosch Sensor API caps it.
+
 At 0x76 and 0x77 `identify_bosch()` reads 0xD0 and then 0x00, because the BMx280 and BME68x keep their id at 0xD0 and the BMP3xx at 0x00. When both registers name a part it returns `Ambiguous` with both bytes, and you pick the family header for your board. That rule is a project heuristic, the datasheets give none. The comment at the top of `bosch_identify.h` lists every id and the collisions.
 
 No Bosch part takes a setting from these reads, but each one writes its register number before it reads, and every device at the same address receives that byte. The Bosch notes for a scan planner follow.
@@ -596,9 +600,9 @@ static_assert(esc::slots_disjoint(kPmsSlots, kSenSlots), "two modules write one 
 | `Hdc1080Error` | `IoUnset`, `WriteNack`, `ReadNack`, `Unrecognized` |
 | `Aht2xError` | `IoUnset`, `WriteNack`, `ReadNack`, `Crc`, `Busy`, `Uncalibrated`, `NotIdentifiable`, `NotSupported` |
 | `ClimateIdentifyError` | `IoUnset`, `NoDevice`, `Unrecognized` |
-| `Bme280Error` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress` |
-| `Bme68xError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `UnknownVariant`, `InvalidAddress`, `InvalidHeater`, `InvalidField` |
-| `Bmp3xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast` |
+| `Bme280Error` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `InvalidCalibration`, `NvmCopying` |
+| `Bme68xError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `UnknownVariant`, `InvalidAddress`, `InvalidHeater`, `InvalidField`, `InvalidCalibration`, `HeaterTargetTooHigh` |
+| `Bmp3xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast`, `InvalidCalibration` |
 | `Bmp5xxError` | `IoUnset`, `ReadFailed`, `WriteUnset`, `WriteFailed`, `UnknownChipId`, `InvalidAddress`, `OdrTooFast`, `NotStandby`, `UnknownRevision` |
 | `BoschIdentifyError` | `IoUnset`, `ReadFailed`, `UnknownChipId`, `Ambiguous`, `UnknownVariant`, `InvalidAddress`, `UnknownRevision` |
 | `ScanPlanError` | `AddressOutOfRange`, `DeclaredOutsideFamily`, `DeclaredTwice`, `DeclaredReserved`, `DeclaredExcluded`, `VariantInvalid`, `VariantRequired`, `PreferenceInvalid` |

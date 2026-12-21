@@ -2,7 +2,10 @@
 // The trim words are invented, and every expected value comes from an
 // independent transcription of the BME680 3.3.1 to 3.4.1 and BME688 3.7
 // integer formulas. The float formulas of the same sections agree within
-// 0.01 °C, 0.4 Pa, 0.03 %RH, 1 heater step and 1 ohm.
+// 0.01 °C, 0.4 Pa, 0.03 %RH, 1 heater step and 1 ohm. The par_h3 and
+// pressure branch vectors also match bme68x.c of the Bosch BME68x Sensor API
+// at commit 80ea120 (integer build), compiled in a scratch harness that is
+// not shipped.
 
 #include "embedded_sensor_codecs/bme68x.h"
 
@@ -37,7 +40,39 @@ constexpr std::array<std::uint8_t, 14> kBlock1{0x3F, 0x65, 0x2F, 0x00, 0x2D,
 constexpr std::array<std::uint8_t, 5> kBlock2{0x28, 0x00, 0x10, 0x00, 0xF0};
 
 constexpr auto kCalibration =
-    Bme68x::parse_calibration(kBlock0, kBlock1, kBlock2);
+    *Bme68x::parse_calibration(kBlock0, kBlock1, kBlock2);
+
+// Calibration that no real part holds is refused. par_t1 (0xE9, block1) and
+// par_p1 (0x8E, block0) at 0 or 0xFFFF, which also covers a blank block0 or
+// block1. block2 is not judged.
+constexpr bool refused(const std::array<std::uint8_t, 23> &block0,
+                       const std::array<std::uint8_t, 14> &block1) {
+  const auto c = Bme68x::parse_calibration(block0, block1, kBlock2);
+  return !c && c.error() == Bme68xError::InvalidCalibration;
+}
+constexpr auto with_t1 = [](std::uint16_t word) {
+  auto block = kBlock1;
+  block[8] = static_cast<std::uint8_t>(word & 0xFF);
+  block[9] = static_cast<std::uint8_t>(word >> 8);
+  return block;
+};
+constexpr auto with_p1 = [](std::uint16_t word) {
+  auto block = kBlock0;
+  block[4] = static_cast<std::uint8_t>(word & 0xFF);
+  block[5] = static_cast<std::uint8_t>(word >> 8);
+  return block;
+};
+static_assert(refused(kBlock0, with_t1(0x0000)));
+static_assert(refused(kBlock0, with_t1(0xFFFF)));
+static_assert(refused(with_p1(0x0000), kBlock1));
+static_assert(refused(with_p1(0xFFFF), kBlock1));
+static_assert(refused(std::array<std::uint8_t, 23>{}, kBlock1));
+static_assert(Bme68x::parse_calibration(with_p1(0x0001), with_t1(0xFFFE),
+                                        kBlock2)
+                  .has_value());
+static_assert(Bme68x::parse_calibration(kBlock0, kBlock1,
+                                        std::array<std::uint8_t, 5>{})
+                  .has_value());
 static_assert(kCalibration.t1 == 26203 && kCalibration.t2 == 26519 &&
               kCalibration.t3 == 3);
 static_assert(kCalibration.p1 == 36477 && kCalibration.p2 == -10433 &&
@@ -83,10 +118,37 @@ static_assert(Bme68x::compensate_temperature(kCalibration, 500000)->centi_c ==
               2553);
 static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 400000) ==
               93776);
+// Both orders of the pressure division. press_adc 600000 takes the
+// "press >= 2^30" branch, where the other order gives 59474, and 650000 the
+// other branch, where the first order gives 50940.
+static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 600000) ==
+              59473);
+static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 650000) ==
+              50941);
+// From about 1065 hPa with par_p10 30, where (pressure >> 8) reaches 416,
+// the cube term of bme68x.c lines 891 to 893 (Bosch BME68x Sensor API at
+// commit 80ea120) overflows int32 and the API reads 2048 Pa low, 104518 Pa
+// at press_adc 326000. The checked 64-bit
+// math keeps the value, which matches a 64-bit transcription of the same
+// formula. At 330000 both agree.
+static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 330000) ==
+              105871);
+static_assert(*Bme68x::compensate_pressure_pa(kCalibration, 130722, 326000) ==
+              106566);
 static_assert(*Bme68x::compensate_humidity_milli_percent(kCalibration, 2553,
                                                          25000) == 71729);
 static_assert(*Bme68x::compensate_humidity_milli_percent(kCalibration, 2553,
                                                          0) == -35014);
+// par_h3 is 0 above. Nonzero values, the same as the Bosch Sensor API.
+constexpr auto with_h3 = [](std::int8_t h3) {
+  auto c = kCalibration;
+  c.h3 = h3;
+  return c;
+};
+static_assert(*Bme68x::compensate_humidity_milli_percent(with_h3(-7), 2553,
+                                                         25000) == 72350);
+static_assert(*Bme68x::compensate_humidity_milli_percent(with_h3(20), 2553,
+                                                         25000) == 69966);
 static_assert(*Bme68x::compensate_humidity_milli_percent(kCalibration, 2553,
                                                          0xFFFF) == 529028);
 static_assert(*Bme68x::bme680_gas_resistance_ohm(-1, 300, 5) == 295693);
@@ -110,6 +172,24 @@ static_assert(!Bme68x::compensate_pressure_pa(kZeroP1, 130722, 400000));
 // Heater, BME680 3.3.5. 300 °C at 25 °C ambient is code 111, the float
 // formula gives 111.8.
 static_assert(*Bme68x::heater_resistance_code(kCalibration, 300, 25) == 111);
+// Targets above 400 °C are refused, where the Bosch Sensor API caps them.
+// Without the cap 800 °C gives code 239.
+static_assert(
+    Bme68x::heater_resistance_code(kCalibration, 400, 25).has_value());
+static_assert(!Bme68x::heater_resistance_code(kCalibration, 401, 25));
+static_assert(!Bme68x::heater_resistance_code(kCalibration, 800, 25));
+// A code past the 8-bit register is refused, not wrapped. These words give
+// 299 at 400 °C, which would wrap to 43.
+constexpr auto kHotHeater = [] {
+  auto c = kCalibration;
+  c.g1 = 127;
+  c.g2 = 32767;
+  c.res_heat_range = 0;
+  c.res_heat_val = 40;
+  return c;
+}();
+static_assert(!Bme68x::heater_resistance_code(kHotHeater, 400, 25));
+static_assert(*Bme68x::heater_resistance_code(kHotHeater, 200, 25) == 196);
 // gas_wait_0, BME680 5.3.3.3. 100 ms is 25 times 4, code 0x59.
 static_assert(*Bme68x::encode_gas_wait(100) == 0x59);
 static_assert(Bme68x::gas_wait_ms(0x59) == 100);
@@ -138,6 +218,42 @@ constexpr codecs::Bme68xConfig kLongHeater{
 static_assert(Bme68x::encode_forced(Bme68xVariant::Bme680, kLongHeater,
                                     kCalibration, 25)
                   .error() == Bme68xError::InvalidHeater);
+constexpr codecs::Bme68xConfig kHotTarget{
+    .heater = codecs::Bme68xHeater{.target_c = 401, .duration_ms = 100}};
+static_assert(Bme68x::encode_forced(Bme68xVariant::Bme680, kHotTarget,
+                                    kCalibration, 25)
+                  .error() == Bme68xError::HeaterTargetTooHigh);
+constexpr codecs::Bme68xConfig kMaxTarget{
+    .heater = codecs::Bme68xHeater{.target_c = 400, .duration_ms = 100}};
+static_assert(Bme68x::encode_forced(Bme68xVariant::Bme680, kMaxTarget,
+                                    kCalibration, 25)
+                  .has_value());
+
+// The range rule of bosch_common.h. With this calibration the temperature
+// edges are temp_adc 276856 (-45.00 °C) and 703823 (90.00 °C), and at
+// t_fine 130722 the pressure edges are press_adc 277371 (115000 Pa) and
+// 802271 (25000 Pa).
+constexpr auto decode_at = [](std::uint32_t temp_adc, std::uint32_t press_adc) {
+  return Bme68x::decode(Bme68xVariant::Bme680, kCalibration,
+                        {.pressure = press_adc, .temperature = temp_adc,
+                         .humidity = 25000});
+};
+static_assert(*decode_at(276856, 400000).temperature_c == -45.0f);
+static_assert(*decode_at(703823, 400000).temperature_c == 90.0f);
+static_assert(decode_at(276855, 400000).out_of_range);
+static_assert(!decode_at(276855, 400000).temperature_c);
+static_assert(!decode_at(276855, 400000).pressure_hpa);
+static_assert(!decode_at(276855, 400000).relative_humidity_percent);
+static_assert(decode_at(703824, 400000).out_of_range);
+static_assert(!decode_at(703824, 400000).temperature_c);
+static_assert(*decode_at(500000, 277371).pressure_hpa == 1150.0f);
+static_assert(*decode_at(500000, 802271).pressure_hpa == 250.0f);
+static_assert(!decode_at(500000, 802271).out_of_range);
+static_assert(decode_at(500000, 277370).out_of_range);
+static_assert(!decode_at(500000, 277370).pressure_hpa);
+static_assert(decode_at(500000, 277370).temperature_c.has_value());
+static_assert(decode_at(500000, 802272).out_of_range);
+static_assert(!decode_at(500000, 802272).pressure_hpa);
 
 static_assert(codecs::bme68x_variant_name(Bme68xVariant::Bme680) == "bme680");
 static_assert(codecs::bme68x_variant_name(Bme68xVariant::Bme688) == "bme688");
@@ -147,6 +263,11 @@ static_assert(codecs::bme68x_capabilities(Bme68xVariant::Bme688).data_fields ==
               3);
 static_assert(std::string_view{codecs::bme68x_error_name(
                   Bme68xError::UnknownVariant)} == "unknown-variant");
+static_assert(std::string_view{codecs::bme68x_error_name(
+                  Bme68xError::InvalidCalibration)} == "invalid-calibration");
+static_assert(std::string_view{codecs::bme68x_error_name(
+                  Bme68xError::HeaterTargetTooHigh)} ==
+              "heater-target-too-high");
 
 void identify_each_variant() {
   BoschFakeBus bus;
@@ -222,6 +343,12 @@ void read_full_measurement() {
   const auto no_gas = bme680.read(*calibration);
   CHECK(no_gas && !no_gas->gas_resistance_ohm && no_gas->temperature_c &&
         !no_gas->raw.heater_stable);
+  // Nor with heat_stab alone.
+  unstable[14] = 0x15; // heat_stab, no gas_valid
+  bus.set(0x76, Bme68x::kRegField0, unstable);
+  const auto invalid_gas = bme680.read(*calibration);
+  CHECK(invalid_gas && !invalid_gas->gas_resistance_ohm &&
+        invalid_gas->raw.heater_stable && !invalid_gas->raw.gas_valid);
   // Humidity is clamped to 0 and 100 %RH, a project choice.
   auto dry = kField;
   dry[8] = 0x00;
@@ -283,6 +410,8 @@ void configure_order() {
   bus.writes.clear();
   CHECK(sensor.configure_forced(kLongHeater, kCalibration, 25).error() ==
         Bme68xError::InvalidHeater);
+  CHECK(sensor.configure_forced(kHotTarget, kCalibration, 25).error() ==
+        Bme68xError::HeaterTargetTooHigh);
   CHECK(bus.writes.empty());
   // A NACK stops the sequence.
   bus.fail_write_reg = 0x64;

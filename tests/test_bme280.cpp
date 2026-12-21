@@ -2,7 +2,9 @@
 // the worked example of BMP280 3.12. The humidity vector uses invented trim
 // words, checked against an independent transcription of the BME280 4.2.3
 // integer formula and its 8.1 double formula, which give 54.997 and 55.001
-// %RH.
+// %RH. The dig_H3 vectors match bme280.c of the Bosch BME280 Sensor API at
+// commit c90d419 (64-bit build), compiled in a scratch harness that is not
+// shipped.
 
 #include "embedded_sensor_codecs/bme280.h"
 
@@ -11,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -37,7 +40,7 @@ constexpr std::array<std::uint8_t, 8> kData{0x65, 0x5A, 0xC0, 0x7E,
                                             0xED, 0x00, 0x75, 0x30};
 
 constexpr auto kCalibration =
-    Bme280::parse_calibration(Bme280Variant::Bme280, kBlock0, kBlock1);
+    *Bme280::parse_calibration(Bme280Variant::Bme280, kBlock0, kBlock1);
 
 // The trim words of BMP280 3.12 come back from the register bytes.
 static_assert(kCalibration.t1 == 27504 && kCalibration.t2 == 26435 &&
@@ -55,14 +58,51 @@ constexpr std::array<std::uint8_t, 7> kNegativeBlock1{0, 0, 0, 0xFE,
                                                       0x3A, 0xFD, 0};
 static_assert(Bme280::parse_calibration(Bme280Variant::Bme280, kBlock0,
                                         kNegativeBlock1)
-                  .h4 == -32 + 0x0A);
+                  ->h4 == -32 + 0x0A);
 static_assert(Bme280::parse_calibration(Bme280Variant::Bme280, kBlock0,
                                         kNegativeBlock1)
-                  .h5 == -48 + 0x03);
+                  ->h5 == -48 + 0x03);
 // The BMP280 has no humidity words.
 static_assert(Bme280::parse_calibration(Bme280Variant::Bmp280, kBlock0,
                                         kBlock1)
-                  .h2 == 0);
+                  ->h2 == 0);
+
+// Calibration that no real part holds is refused. par_t1 and par_p1 at 0 or
+// 0xFFFF, which also covers a blank block0, and a blank BME280 block1.
+constexpr auto with_word = [](std::size_t at, std::uint16_t word) {
+  auto block = kBlock0;
+  block[at] = static_cast<std::uint8_t>(word & 0xFF);
+  block[at + 1] = static_cast<std::uint8_t>(word >> 8);
+  return block;
+};
+constexpr bool refused(const std::array<std::uint8_t, 26> &block0,
+                       const std::array<std::uint8_t, 7> &block1,
+                       Bme280Variant variant = Bme280Variant::Bme280) {
+  const auto c = Bme280::parse_calibration(variant, block0, block1);
+  return !c && c.error() == Bme280Error::InvalidCalibration;
+}
+static_assert(refused(with_word(0, 0x0000), kBlock1));
+static_assert(refused(with_word(0, 0xFFFF), kBlock1));
+static_assert(refused(with_word(6, 0x0000), kBlock1));
+static_assert(refused(with_word(6, 0xFFFF), kBlock1));
+static_assert(refused(with_word(6, 0xFFFF), kBlock1, Bme280Variant::Bmp280));
+static_assert(refused(std::array<std::uint8_t, 26>{}, kBlock1));
+constexpr std::array<std::uint8_t, 7> kZeros1{};
+constexpr std::array<std::uint8_t, 7> kOnes1{0xFF, 0xFF, 0xFF, 0xFF,
+                                             0xFF, 0xFF, 0xFF};
+static_assert(refused(kBlock0, kZeros1));
+static_assert(refused(kBlock0, kOnes1));
+// The BMP280 ignores block1, so a blank one is fine there.
+static_assert(Bme280::parse_calibration(Bme280Variant::Bmp280, kBlock0,
+                                        kOnes1)
+                  .has_value());
+// The words next to the extremes pass.
+static_assert(Bme280::parse_calibration(Bme280Variant::Bme280,
+                                        with_word(0, 0x0001), kBlock1)
+                  .has_value());
+static_assert(Bme280::parse_calibration(Bme280Variant::Bme280,
+                                        with_word(6, 0xFFFE), kBlock1)
+                  .has_value());
 
 constexpr auto kRaw = Bme280::parse_raw(Bme280Variant::Bme280, kData);
 static_assert(kRaw.pressure == 415148 && kRaw.temperature == 519888 &&
@@ -82,6 +122,16 @@ static_assert(*Bme280::compensate_pressure_q24_8(kCalibration, 128422,
                                                  415148) == 25767233);
 static_assert(*Bme280::compensate_humidity_q22_10(kCalibration, 128422,
                                                   30000) == 56317);
+// dig_H3 is 0 above. Nonzero values, the same as the Bosch Sensor API.
+constexpr auto with_h3 = [](std::uint8_t h3) {
+  auto c = kCalibration;
+  c.h3 = h3;
+  return c;
+};
+static_assert(*Bme280::compensate_humidity_q22_10(with_h3(25), 128422,
+                                                  30000) == 56342);
+static_assert(*Bme280::compensate_humidity_q22_10(with_h3(255), 128422,
+                                                  30000) == 56565);
 
 // Skipped channels read 0x80000 and 0x8000 (BMP280 3.3, BME280 5.4.3).
 static_assert(!Bme280::compensate_temperature(kCalibration, 0x80000));
@@ -96,6 +146,79 @@ constexpr auto kZeroP1 = [] {
   return c;
 }();
 static_assert(!Bme280::compensate_pressure_q24_8(kZeroP1, 128422, 415148));
+// A 64-bit product overflows in the pressure formula with these random
+// words, found by a random search. bosch_detail::Checked turns that into an
+// empty value. Without the check the wrapped product gives 11988162, a
+// plausible 468.3 hPa.
+constexpr codecs::Bme280Calibration kOverflow{
+    .t1 = 62404, .t2 = 29096, .t3 = -19234, .p1 = 41075, .p2 = 22056,
+    .p3 = -1247, .p4 = 7902, .p5 = 20771, .p6 = 10457, .p7 = -19695,
+    .p8 = 1630, .p9 = 16962};
+static_assert(!Bme280::compensate_pressure_q24_8(kOverflow, -2652665, 105834));
+// Checked itself, for the products, sums and differences of every formula.
+constexpr bool checked_fails(auto operation) {
+  codecs::bosch_detail::Checked k;
+  (void)operation(k);
+  return !k.ok();
+}
+constexpr std::int64_t kMax64 = std::numeric_limits<std::int64_t>::max();
+constexpr std::int64_t kMin64 = std::numeric_limits<std::int64_t>::min();
+static_assert(checked_fails([](auto &k) { return k.mul(kMax64 / 2 + 1, 2); }));
+static_assert(checked_fails([](auto &k) { return k.mul(kMin64, -1); }));
+static_assert(!checked_fails([](auto &k) { return k.mul(kMax64 / 2, 2); }));
+static_assert(checked_fails([](auto &k) { return k.add(kMax64, 1); }));
+static_assert(checked_fails([](auto &k) { return k.add(kMin64, -1); }));
+static_assert(!checked_fails([](auto &k) { return k.add(kMax64 - 1, 1); }));
+static_assert(checked_fails([](auto &k) { return k.sub(kMin64, 1); }));
+static_assert(!checked_fails([](auto &k) { return k.sub(kMin64 + 1, 1); }));
+static_assert(checked_fails([](auto &k) { return k.shl(1, 63); }));
+static_assert(checked_fails([](auto &k) { return k.div(1, 0); }));
+static_assert(checked_fails([](auto &k) { return k.div(kMin64, -1); }));
+// After a failure every call returns 0.
+static_assert([] {
+  codecs::bosch_detail::Checked k;
+  (void)k.add(kMax64, 1);
+  return k.add(1, 1) == 0 && k.mul(2, 3) == 0 && !k.ok();
+}());
+
+// The range rule of bosch_common.h. The temperature edges with this
+// calibration are adc_T 297984 (-45.00 °C) and 728687 (90.00 °C). At
+// t_fine 128422 the pressure edges are adc_P 332241 (1149.998 hPa) and 859274
+// (250.001 hPa).
+constexpr auto decode_at = [](std::uint32_t adc_t, std::uint32_t adc_p) {
+  return Bme280::decode(Bme280Variant::Bme280, kCalibration,
+                        {.pressure = adc_p, .temperature = adc_t,
+                         .humidity = 30000});
+};
+static_assert(*decode_at(297984, 415148).temperature_c == -45.0f);
+static_assert(*decode_at(728687, 415148).temperature_c == 90.0f);
+static_assert(!decode_at(728687, 415148).out_of_range);
+// A temperature out of range drops all three values.
+static_assert(decode_at(297983, 415148).out_of_range);
+static_assert(!decode_at(297983, 415148).temperature_c);
+static_assert(!decode_at(297983, 415148).pressure_hpa);
+static_assert(!decode_at(297983, 415148).relative_humidity_percent);
+static_assert(decode_at(728688, 415148).out_of_range);
+static_assert(!decode_at(728688, 415148).temperature_c);
+// The ADC extremes give -140.88 °C and 187.55 °C, never reported.
+static_assert(Bme280::compensate_temperature(kCalibration, 0)->centi_c ==
+              -14088);
+static_assert(Bme280::compensate_temperature(kCalibration, 0xFFFFF)->centi_c ==
+              18755);
+static_assert(decode_at(0, 415148).out_of_range);
+static_assert(decode_at(0xFFFFF, 415148).out_of_range);
+// Pressure keeps the temperature and humidity when it alone is out of range.
+static_assert(decode_at(519888, 332241).pressure_hpa.has_value());
+static_assert(decode_at(519888, 859274).pressure_hpa.has_value());
+static_assert(decode_at(519888, 332240).out_of_range);
+static_assert(!decode_at(519888, 332240).pressure_hpa);
+static_assert(decode_at(519888, 332240).temperature_c.has_value());
+static_assert(decode_at(519888, 332240).relative_humidity_percent.has_value());
+static_assert(decode_at(519888, 859275).out_of_range);
+static_assert(!decode_at(519888, 859275).pressure_hpa);
+// A real reading sets nothing.
+static_assert(!decode_at(519888, 415148).out_of_range);
+
 // Humidity is clamped to 0 and 100 %RH as the datasheet does.
 static_assert(*Bme280::compensate_humidity_q22_10(kCalibration, 128422, 0) ==
               0);
@@ -163,6 +286,10 @@ static_assert(codecs::bme280_capabilities(Bme280Variant::Bme280).humidity);
 static_assert(!codecs::bme280_capabilities(Bme280Variant::Bmp280).humidity);
 static_assert(std::string_view{codecs::bme280_error_name(
                   Bme280Error::UnknownChipId)} == "unknown-chip-id");
+static_assert(std::string_view{codecs::bme280_error_name(
+                  Bme280Error::InvalidCalibration)} == "invalid-calibration");
+static_assert(std::string_view{codecs::bme280_error_name(
+                  Bme280Error::NvmCopying)} == "nvm-copying");
 
 void identify_each_variant() {
   BoschFakeBus bus;
@@ -219,12 +346,15 @@ void read_full_measurement() {
   CHECK(values->raw.humidity == 30000);
 
   // The BMP280 reads 6 bytes, 0xA1 to 0xE7 are not touched, no humidity.
+  // The calibration read starts with the status register.
   const Bme280 bmp(bus.read_only(),
                    {.variant = Bme280Variant::Bmp280, .address = 0x77,
                     .chip_id = 0x58});
   bus.reads.clear();
   const auto bmp_cal = bmp.read_calibration();
-  CHECK(bmp_cal && bus.reads.size() == 1 && bus.reads[0].size == 26);
+  CHECK(bmp_cal && bus.reads.size() == 2 && bus.reads[0].reg == 0xF3 &&
+        bus.reads[0].size == 1 && bus.reads[1].reg == 0x88 &&
+        bus.reads[1].size == 26);
   const auto bmp_values = bmp.read(*bmp_cal);
   CHECK(bmp_values && bus.reads.back().size == 6);
   CHECK(bmp_values->temperature_c && *bmp_values->temperature_c == 25.08f);
@@ -261,9 +391,13 @@ void bus_failures() {
   const Bme280 sensor(bus.read_only(),
                       {.variant = Bme280Variant::Bme280, .address = 0x76,
                        .chip_id = 0x60});
-  // A short read or NACK in the second calibration block.
+  // A short read or NACK in the second calibration block or the status.
   bus.fail_read_reg = Bme280::kRegCalibration1;
   CHECK(sensor.read_calibration().error() == Bme280Error::ReadFailed);
+  bus.fail_read_reg = Bme280::kRegStatus;
+  bus.reads.clear();
+  CHECK(sensor.read_calibration().error() == Bme280Error::ReadFailed);
+  CHECK(bus.reads.size() == 1);
   bus.fail_read_reg = Bme280::kRegData;
   CHECK(sensor.read(kCalibration).error() == Bme280Error::ReadFailed);
   bus.fail_read_reg = Bme280::kRegStatus;
@@ -272,6 +406,17 @@ void bus_failures() {
   bus.registers[0x76][Bme280::kRegStatus] = 0x09;
   const auto status = sensor.read_status();
   CHECK(status && status->measuring() && status->im_update());
+  // While im_update is set the trimming words are not read at all.
+  bus.reads.clear();
+  CHECK(sensor.read_calibration().error() == Bme280Error::NvmCopying);
+  CHECK(bus.reads.size() == 1 && bus.reads[0].reg == 0xF3);
+  // measuring alone does not block it. The blank NVM of this fake bus then
+  // reads as calibration no part holds.
+  bus.registers[0x76][Bme280::kRegStatus] = 0x08;
+  CHECK(sensor.read_calibration().error() == Bme280Error::InvalidCalibration);
+  bus.set(0x76, Bme280::kRegCalibration0, kBlock0);
+  bus.set(0x76, Bme280::kRegCalibration1, kBlock1);
+  CHECK(sensor.read_calibration().has_value());
   // Writes need a write callback.
   CHECK(sensor.configure({}, codecs::Bme280Mode::Forced).error() ==
         Bme280Error::WriteUnset);

@@ -216,6 +216,15 @@ All notable changes to this project are listed here. The format follows
   whose helper writes a byte after the first one carries it, at 0x40, 0x41,
   0x44, 0x45, 0x59, 0x5D, 0x61, 0x62, 0x69 and 0x6B. A board without such a
   part lists it in `absent`. An empty `ScanBoard` now probes nothing.
+- New error values in the Bosch headers added in this release.
+  `Bme280Error` gains `InvalidCalibration` (7) and `NvmCopying` (8),
+  `Bme68xError` gains `InvalidCalibration` (10) and `HeaterTargetTooHigh`
+  (11), and `Bmp3xxError` gains `InvalidCalibration` (8). A switch over one
+  of them needs the new case. `parse_calibration()` of `Bme280`, `Bme68x`
+  and `Bmp3xx` returns `std::expected` now. `Bme280Values`, `Bme68xValues`,
+  `Bmp3xxValues` and `Bmp5xxValues` gain `out_of_range`.
+  `Bmp3xx::period_holds_conversion()` and the range constants in
+  `bosch_common.h` and on each class are new.
 
 ### Fixed
 
@@ -256,6 +265,37 @@ All notable changes to this project are listed here. The format follows
   `THIRD_PARTY_NOTICES.md` and `AGENTS.md` do.
 - `examples/basic/main/idf_component.yml` gives `version: "*"` next to
   `override_path`, as the Espressif led_strip example does.
+- The Bosch headers refuse calibration that no real part holds. Trim words
+  that are all 0x00 or all 0xFF decoded to plausible readings before.
+  `read_calibration()` and `parse_calibration()` now return
+  `InvalidCalibration` when par_t1 or par_p1 (par_t1 or par_t2 on the
+  BMP3xx) reads 0x0000 or 0xFFFF, or the BME280 humidity block is blank, a
+  project heuristic. `Bme280::read_calibration()` reads the status register
+  first and returns `NvmCopying` while `im_update` is set (BMP280 4.3.3,
+  BME280 5.4.4).
+- The Bosch `decode()` calls report a temperature or pressure only inside
+  the datasheet operating range widened by 5 °C and 50 hPa, -45 to 90 °C
+  and 250 to 1150 hPa, or 250 to 1300 hPa on the BMP3xx and BMP5xx, and set
+  `out_of_range` when they drop one. A BME280 reported 187.55 °C, a BMP3xx
+  -1051 hPa and a BMP5xx -1310.72 hPa from raw 0x800000 before. Humidity
+  is still clamped to 0 to 100 %RH as before. The Bosch BME280 and BMP3
+  Sensor APIs clamp temperature and pressure instead, which hides the
+  fault, and the BME68x and BMP5 APIs do not check them.
+- `Bme68x::encode_forced()` refuses a heater target above 400 °C with
+  `HeaterTargetTooHigh`, and `heater_resistance_code()` returns empty
+  there. 800 °C wrote code 239 before. The Bosch Sensor API caps the target
+  to 400 °C (bme68x.c lines 997 to 999).
+- `Bmp3xx::configure()` refuses a normal mode period equal to the
+  conversion time, as the Bosch Sensor API does, and `fastest_odr()` now
+  picks the next slower rate in that case.
+- The `bme68x.h` notes on the heater formula and on the skipped value now
+  give the measured difference to the floating point formula and the
+  conflict between the datasheet tables and text.
+- New tests pin the BME68x gas_valid check, the 8-bit heater code limit,
+  both BME68x pressure division orders, nonzero BME280 dig_H3, BME68x
+  par_h3 and BMP3xx PAR_P4, and the overflow checks of
+  `bosch_detail::Checked`. Each of these guards was broken on purpose and
+  a test failed.
 
 ## [1.1.0] - 2026-12-18
 

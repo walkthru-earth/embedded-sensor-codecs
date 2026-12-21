@@ -2,7 +2,9 @@
 // The trim words are invented, and the expected values come from an
 // independent double precision transcription of BMP390 8.4 to 8.6, which
 // gives 25.312914 °C and 96565.08 Pa. The header computes in float as the
-// datasheet prints it.
+// datasheet prints it. The PAR_P4 vectors come from bmp3.c of the Bosch BMP3
+// Sensor API at commit db4cf8e (double build), compiled in a scratch harness
+// that is not shipped.
 
 #include "embedded_sensor_codecs/bmp3xx.h"
 
@@ -34,7 +36,27 @@ constexpr std::array<std::uint8_t, 21> kTrim{
 constexpr std::array<std::uint8_t, 7> kData{0x70, 0x00, 0x54, 0x65,
                                             0x00, 0xF5, 0x81};
 
-constexpr auto kCalibration = Bmp3xx::parse_calibration(kTrim);
+constexpr auto kCalibration = *Bmp3xx::parse_calibration(kTrim);
+
+// Calibration that no real part holds is refused. NVM_PAR_T1 and NVM_PAR_T2
+// at 0 or 0xFFFF, which also covers a blank block.
+constexpr auto with_word = [](std::size_t at, std::uint16_t word) {
+  auto block = kTrim;
+  block[at] = static_cast<std::uint8_t>(word & 0xFF);
+  block[at + 1] = static_cast<std::uint8_t>(word >> 8);
+  return block;
+};
+constexpr bool refused(const std::array<std::uint8_t, 21> &block) {
+  const auto c = Bmp3xx::parse_calibration(block);
+  return !c && c.error() == Bmp3xxError::InvalidCalibration;
+}
+static_assert(refused(with_word(0, 0x0000)));
+static_assert(refused(with_word(0, 0xFFFF)));
+static_assert(refused(with_word(2, 0x0000)));
+static_assert(refused(with_word(2, 0xFFFF)));
+static_assert(refused(std::array<std::uint8_t, 21>{}));
+static_assert(Bmp3xx::parse_calibration(with_word(0, 0xFFFE)).has_value());
+static_assert(Bmp3xx::parse_calibration(with_word(2, 0x0001)).has_value());
 static_assert(kCalibration.t1 == 27819 && kCalibration.t2 == 19518 &&
               kCalibration.t3 == -7);
 static_assert(kCalibration.p1 == -1268 && kCalibration.p2 == -3536 &&
@@ -48,6 +70,15 @@ constexpr auto kCoefficients = Bmp3xx::coefficients(kCalibration);
 static_assert(kCoefficients.t1 == 27819.0f * 256.0f);
 static_assert(kCoefficients.p1 == (-1268.0f - 16384.0f) / 1048576.0f);
 static_assert(kCoefficients.p5 == 25307.0f * 8.0f);
+// PAR_P4 is 0 above. With -20 and 50 the Bosch Sensor API gives 96549.4022
+// and 96604.2582 Pa, where the float formula lands within 0.01 Pa.
+constexpr auto pressure_with_p4 = [](std::uint8_t p4) {
+  auto trim = kTrim;
+  trim[10] = p4;
+  const auto c = Bmp3xx::coefficients(*Bmp3xx::parse_calibration(trim));
+  return Bmp3xx::compensate_pressure(
+      c, Bmp3xx::compensate_temperature(c, 8516864), 6640640);
+};
 
 constexpr auto kRaw = Bmp3xx::parse_raw(kData);
 static_assert(kRaw.pressure == 6640640 && kRaw.temperature == 8516864);
@@ -76,6 +107,11 @@ static_assert(Bmp3xx::fastest_odr(Bmp3xxVariant::Bmp390, kUltraHigh) ==
               codecs::Bmp3xxOdr::Hz12p5);
 static_assert(Bmp3xx::fastest_odr(Bmp3xxVariant::Bmp390, kLowPower) ==
               codecs::Bmp3xxOdr::Hz200);
+// A period equal to the conversion time does not hold it, as in the Bosch
+// Sensor API, which accepts only meas_t < odr_duration.
+static_assert(!Bmp3xx::period_holds_conversion(5000, 5000));
+static_assert(Bmp3xx::period_holds_conversion(5001, 5000));
+static_assert(!Bmp3xx::period_holds_conversion(4999, 5000));
 static_assert(Bmp3xx::sampling_period_us(codecs::Bmp3xxOdr::Hz1p5) == 640000);
 static_assert(Bmp3xx::sampling_period_us(codecs::Bmp3xxOdr::Hz0p0015) ==
               655360000);
@@ -101,6 +137,40 @@ static_assert(!codecs::bmp3xx_capabilities(Bmp3xxVariant::Bmp388).rev_id);
 static_assert(Bmp3xx::kChipIdBmp388 == 0x50 && Bmp3xx::kChipIdBmp390 == 0x60);
 static_assert(std::string_view{codecs::bmp3xx_error_name(
                   Bmp3xxError::OdrTooFast)} == "odr-too-fast");
+static_assert(std::string_view{codecs::bmp3xx_error_name(
+                  Bmp3xxError::InvalidCalibration)} == "invalid-calibration");
+
+// The range rule of bosch_common.h. With this trim the temperature edges sit
+// near uncomp_temp 4654412 (-45 °C) and 12106826 (90 °C), and at 25.31 °C
+// the pressure edges near uncomp_press 4763144 (130000 Pa) and 10626092
+// (25000 Pa). The values below stay 1000 counts, about 0.02 °C or 18 Pa, off
+// each edge so float rounding cannot move them across.
+constexpr auto decode_at = [](std::uint32_t temperature,
+                              std::uint32_t pressure) {
+  return Bmp3xx::decode(kCoefficients,
+                        {.pressure = pressure, .temperature = temperature});
+};
+static_assert(decode_at(4655412, 6640640).temperature_c.has_value());
+static_assert(decode_at(12105826, 6640640).temperature_c.has_value());
+static_assert(decode_at(4653412, 6640640).out_of_range);
+static_assert(!decode_at(4653412, 6640640).temperature_c);
+static_assert(!decode_at(4653412, 6640640).pressure_hpa);
+static_assert(decode_at(12107826, 6640640).out_of_range);
+static_assert(!decode_at(12107826, 6640640).temperature_c);
+static_assert(decode_at(8516864, 4764144).pressure_hpa.has_value());
+static_assert(decode_at(8516864, 10625092).pressure_hpa.has_value());
+static_assert(!decode_at(8516864, 10625092).out_of_range);
+static_assert(decode_at(8516864, 4762144).out_of_range);
+static_assert(!decode_at(8516864, 4762144).pressure_hpa);
+static_assert(decode_at(8516864, 4762144).temperature_c.has_value());
+static_assert(decode_at(8516864, 10627092).out_of_range);
+static_assert(!decode_at(8516864, 10627092).pressure_hpa);
+// The top of the pressure ADC gives a negative pressure, never reported.
+static_assert(Bmp3xx::compensate_pressure(
+                  kCoefficients,
+                  Bmp3xx::compensate_temperature(kCoefficients, 8516864),
+                  0xFFFFFF) < 0.0f);
+static_assert(decode_at(8516864, 0xFFFFFF).out_of_range);
 
 void identify_each_variant() {
   BoschFakeBus bus;
@@ -154,6 +224,10 @@ void read_full_measurement() {
   CHECK(bus.reads.back().reg == 0x03 && bus.reads.back().size == 7);
   CHECK(values->temperature_c && near(*values->temperature_c, 25.312914, 1e-4));
   CHECK(values->pressure_hpa && near(*values->pressure_hpa, 965.6508, 2e-3));
+  CHECK(!values->out_of_range);
+  CHECK(near(pressure_with_p4(static_cast<std::uint8_t>(-20)), 96549.4022,
+             0.02));
+  CHECK(near(pressure_with_p4(50), 96604.2582, 0.02));
   const auto error = sensor.read_error_register();
   CHECK(error && *error == 0x04);
   // A coefficient that is not finite gives no value instead of inf or NaN.
@@ -208,6 +282,16 @@ void configure_order() {
   auto fast = kUltraHigh;
   fast.odr = codecs::Bmp3xxOdr::Hz25;
   CHECK(sensor.configure(fast, codecs::Bmp3xxMode::Normal).error() ==
+        Bmp3xxError::OdrTooFast);
+  CHECK(bus.writes.empty());
+  // The fastest rate fastest_odr() names is accepted, the next one is not.
+  auto fastest = kUltraHigh;
+  fastest.odr = Bmp3xx::fastest_odr(Bmp3xxVariant::Bmp390, kUltraHigh);
+  CHECK(sensor.configure(fastest, codecs::Bmp3xxMode::Normal).has_value());
+  bus.writes.clear();
+  fastest.odr = static_cast<codecs::Bmp3xxOdr>(
+      std::to_underlying(fastest.odr) - 1);
+  CHECK(sensor.configure(fastest, codecs::Bmp3xxMode::Normal).error() ==
         Bmp3xxError::OdrTooFast);
   CHECK(bus.writes.empty());
   // Forced mode ignores odr.

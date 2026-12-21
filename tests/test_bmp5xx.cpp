@@ -36,13 +36,43 @@ constexpr std::array<std::uint8_t, 6> kCold{0x00, 0x00, 0xF6,
 static_assert(Bmp5xx::parse_raw(kCold).temperature == -655360);
 static_assert(*Bmp5xx::decode(Bmp5xx::parse_raw(kCold)).temperature_c ==
               -10.0f);
-// 1/2^16 °C and 1/2^6 Pa steps.
+// 1/2^16 °C and 1/2^6 Pa steps. 0x62F341 is 101325 Pa plus one step.
 constexpr std::array<std::uint8_t, 6> kSteps{0x01, 0x00, 0x00,
-                                             0x01, 0x00, 0x00};
+                                             0x41, 0xF3, 0x62};
 static_assert(*Bmp5xx::decode(Bmp5xx::parse_raw(kSteps)).temperature_c ==
               1.0f / 65536.0f);
 static_assert(*Bmp5xx::decode(Bmp5xx::parse_raw(kSteps)).pressure_hpa ==
-              1.0f / 6400.0f);
+              6484801.0f / 6400.0f);
+
+// The range rule of bosch_common.h, -45 to 90 °C and 250 to 1300 hPa, in the
+// raw units. Each channel is judged on its own.
+constexpr auto decode_at = [](std::int32_t temperature, std::int32_t pressure) {
+  return Bmp5xx::decode({.temperature = temperature, .pressure = pressure});
+};
+static_assert(*decode_at(-45 * 65536, 101325 * 64).temperature_c == -45.0f);
+static_assert(*decode_at(90 * 65536, 101325 * 64).temperature_c == 90.0f);
+static_assert(*decode_at(25 * 65536, 25000 * 64).pressure_hpa == 250.0f);
+static_assert(*decode_at(25 * 65536, 130000 * 64).pressure_hpa == 1300.0f);
+static_assert(!decode_at(90 * 65536, 130000 * 64).out_of_range);
+static_assert(decode_at(-45 * 65536 - 1, 101325 * 64).out_of_range);
+static_assert(!decode_at(-45 * 65536 - 1, 101325 * 64).temperature_c);
+static_assert(decode_at(-45 * 65536 - 1, 101325 * 64).pressure_hpa.has_value());
+static_assert(decode_at(90 * 65536 + 1, 101325 * 64).out_of_range);
+static_assert(!decode_at(90 * 65536 + 1, 101325 * 64).temperature_c);
+static_assert(decode_at(25 * 65536, 25000 * 64 - 1).out_of_range);
+static_assert(!decode_at(25 * 65536, 25000 * 64 - 1).pressure_hpa);
+static_assert(decode_at(25 * 65536, 25000 * 64 - 1).temperature_c.has_value());
+static_assert(decode_at(25 * 65536, 130000 * 64 + 1).out_of_range);
+static_assert(!decode_at(25 * 65536, 130000 * 64 + 1).pressure_hpa);
+// Raw 0x800000 is -1310.72 hPa. The datasheet defines no marker there, so it
+// is an impossible negative pressure.
+constexpr std::array<std::uint8_t, 6> kNegative{0x00, 0x00, 0x19,
+                                                0x00, 0x00, 0x80};
+static_assert(Bmp5xx::parse_raw(kNegative).pressure == -8388608);
+static_assert(Bmp5xx::decode(Bmp5xx::parse_raw(kNegative)).out_of_range);
+static_assert(!Bmp5xx::decode(Bmp5xx::parse_raw(kNegative)).pressure_hpa);
+static_assert(*Bmp5xx::decode(Bmp5xx::parse_raw(kNegative)).temperature_c ==
+              25.0f);
 // The reset value 0x7F7F7F of every data byte reads as no data.
 constexpr std::array<std::uint8_t, 6> kReset{0x7F, 0x7F, 0x7F,
                                              0x7F, 0x7F, 0x7F};
@@ -50,6 +80,8 @@ static_assert(!Bmp5xx::decode(Bmp5xx::parse_raw(kReset)).temperature_c);
 static_assert(!Bmp5xx::decode(Bmp5xx::parse_raw(kReset)).pressure_hpa);
 static_assert(Bmp5xx::decode(Bmp5xx::parse_raw(kReset)).raw.pressure ==
               0x7F7F7F);
+// The reset value is no data, not a value out of range.
+static_assert(!Bmp5xx::decode(Bmp5xx::parse_raw(kReset)).out_of_range);
 
 // BMP581 table 4, tconv_t plus tconv_p, and 5 % more for the maximum.
 static_assert(Bmp5xx::measurement_time({}).typical_us == 2000);

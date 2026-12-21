@@ -35,8 +35,17 @@
 // which would be undefined behavior in the datasheet code. The BME688
 // humidity listing prints a stray "hum_comp = (var3 + var6) >> 12" line
 // before the real last line, which is ignored. The heater code follows the
-// datasheet, "(amb_temp * par_g3) / 10", while the Bosch Sensor API divides
-// by 1000. The difference moves the target resistance by well under 0.1 %.
+// datasheet integer formula, "(amb_temp * par_g3) / 10", while the Bosch
+// Sensor API divides by 1000 (bme68x.c line 1002 at commit 80ea120). Over
+// random calibrations with typical trimming words the two integer forms
+// differed by at most 1 code. Both weigh the ambient term far less than the
+// datasheet floating point formula does. Against that formula the integer
+// code differed by up to 7 codes, about 22 °C of target, with par_g3 from 10
+// to 25 and ambients from -40 to 85 °C, by up to 48 codes over the full
+// int8 range of the heater words, and by at most 1 code at an ambient of
+// 0 °C (measured against the datasheet formulas in a scratch harness, not
+// shipped). A target above kHeaterMaxTargetC is refused, where the Bosch
+// Sensor API caps it to 400 °C (bme68x.c lines 997 to 999).
 //
 // Neither datasheet gives a formula for the TPH conversion time. Poll
 // new_data in meas_status_0 (BME680 3.4) or wait for the heater duration
@@ -91,6 +100,10 @@ enum class [[nodiscard]] Bme68xError : std::uint8_t {
   InvalidAddress = 7, // not 0x76 or 0x77, no bus traffic at all
   InvalidHeater = 8,  // heater duration out of 1..4032 ms or no register code
   InvalidField = 9,   // field index the variant does not have
+  // par_t1 or par_p1 reads 0x0000 or 0xFFFF, a blank NVM or a stuck bus,
+  // see stuck_word() in bosch_common.h.
+  InvalidCalibration = 10,
+  HeaterTargetTooHigh = 11, // heater target above Bme68x::kHeaterMaxTargetC
 };
 
 [[nodiscard]] constexpr const char *
@@ -114,6 +127,10 @@ bme68x_error_name(Bme68xError error) noexcept {
     return "invalid-heater";
   case Bme68xError::InvalidField:
     return "invalid-field";
+  case Bme68xError::InvalidCalibration:
+    return "invalid-calibration";
+  case Bme68xError::HeaterTargetTooHigh:
+    return "heater-target-too-high";
   }
   return "unknown";
 }
@@ -161,8 +178,14 @@ bme68x_capabilities(Bme68xVariant variant) noexcept {
 
 // osrs_t, osrs_p and osrs_h codes (BME680 5.3.2.1 to 5.3.2.3, BME688 5.3.3.1
 // to 5.3.3.3). Codes above 5 are x16 too. A skipped temperature or pressure
-// reads 0x80000 (BME680 5.3.2.4) and a skipped humidity 0x8000 (BME680
-// 5.3.2.1), which decode() turns into an empty value.
+// reads 0x80000 and a skipped humidity 0x8000, which decode() turns into an
+// empty value. The sources disagree on the temperature and pressure value.
+// The osrs_t and osrs_p tables print "Skipped (output set to 0x8000)" (BME680
+// 5.3.2.2 and 5.3.2.3, BME688 5.3.3.2 and 5.3.3.3), while the IIR filter
+// text of both datasheets (BME680 3.3.4) and the filter register text (BME680
+// 5.3.2.4, BME688 5.3.3.4) give 0x80000. The 20-bit words take 0x80000, the
+// value the BMx280 datasheets give for the same 20-bit registers, so the
+// tables are taken as a misprint.
 enum class Bme68xOversampling : std::uint8_t {
   Skipped = 0,
   X1 = 1,
@@ -274,7 +297,10 @@ struct Bme68xTemperature {
 };
 
 // One decoded measurement. Every value is empty when its channel was
-// skipped or its formula overflowed on a corrupt calibration word. The gas
+// skipped or its formula overflowed on a corrupt calibration word. A
+// temperature or pressure outside the range in bosch_common.h is empty too
+// and sets `out_of_range`. Pressure and humidity need a temperature, so a
+// temperature out of range empties both. The gas
 // resistance is empty unless both gas_valid and heater_stable are set. BME680
 // 3.4 says to check both, and an unstable heater gives a resistance at an
 // unknown temperature. Humidity is clamped to 0 to 100 %RH. The BME68x
@@ -286,6 +312,7 @@ struct Bme68xValues {
   std::optional<float> pressure_hpa;
   std::optional<float> relative_humidity_percent;
   std::optional<std::uint32_t> gas_resistance_ohm;
+  bool out_of_range = false;
 };
 
 class Bme68x {
@@ -325,6 +352,19 @@ public:
   // Usual time for the heater to reach its target (BME680 3.3.5).
   static constexpr std::uint32_t kHeaterTypicalSettleMinMs = 20;
   static constexpr std::uint32_t kHeaterTypicalSettleMaxMs = 30;
+  // Highest heater target accepted. BME680 3.3.5 gives 200 to 400 °C as the
+  // typical targets, and the Bosch Sensor API caps any higher target to
+  // 400 °C (bme68x.c lines 997 to 999 at commit 80ea120).
+  static constexpr std::uint16_t kHeaterMaxTargetC = 400;
+  // What decode() reports, the operating range of -40 to 85 °C and 300 to
+  // 1100 hPa (key features and operating conditions of both datasheets)
+  // widened by the margin in bosch_common.h.
+  static constexpr std::int32_t kMinTemperatureCentiC =
+      kBoschMinTemperatureCentiC;
+  static constexpr std::int32_t kMaxTemperatureCentiC =
+      kBoschMaxTemperatureCentiC;
+  static constexpr std::int32_t kMinPressurePa = kBoschMinPressurePa;
+  static constexpr std::int32_t kMaxPressurePa = kBoschMaxPressurePa1100;
 
   constexpr Bme68x(const BoschIo &io, const Bme68xIdentity &identity) noexcept
       : io_(io), identity_(identity) {}
@@ -449,8 +489,10 @@ public:
     return {};
   }
 
-  // The register bytes for one forced measurement. A heater whose duration
-  // has no gas_wait code or whose target has no res_heat code is refused.
+  // The register bytes for one forced measurement. A heater target above
+  // kHeaterMaxTargetC is refused with HeaterTargetTooHigh. A heater whose
+  // duration has no gas_wait code or whose target has no res_heat code is
+  // refused with InvalidHeater.
   [[nodiscard]] static constexpr std::expected<Bme68xRegisters, Bme68xError>
   encode_forced(Bme68xVariant variant, const Bme68xConfig &config,
                 const Bme68xCalibration &calibration,
@@ -469,6 +511,8 @@ public:
         .res_heat_0 = 0,
     };
     if (config.heater) {
+      if (config.heater->target_c > kHeaterMaxTargetC)
+        return std::unexpected(Bme68xError::HeaterTargetTooHigh);
       const auto wait = encode_gas_wait(config.heater->duration_ms);
       const auto heat = heater_resistance_code(
           calibration, config.heater->target_c, ambient_c);
@@ -505,12 +549,14 @@ public:
     return static_cast<std::uint32_t>(code & 0x3F) << (2 * (code >> 6));
   }
 
-  // res_heat_x from BME680 3.3.5 and BME688 3.6, integer version. Empty when
-  // the result does not fit the 8-bit register, where the datasheet cast
-  // would wrap.
+  // res_heat_x from BME680 3.3.5 and BME688 3.6, integer version. Empty
+  // above kHeaterMaxTargetC and when the result does not fit the 8-bit
+  // register, where the datasheet cast would wrap.
   [[nodiscard]] static constexpr std::optional<std::uint8_t>
   heater_resistance_code(const Bme68xCalibration &c, std::uint16_t target_c,
                          std::int8_t ambient_c) noexcept {
+    if (target_c > kHeaterMaxTargetC)
+      return std::nullopt;
     bosch_detail::Checked k;
     const auto var1 = k.shl(k.div(k.mul(ambient_c, c.g3), 10), 8);
     const auto var2 = k.mul(
@@ -530,8 +576,11 @@ public:
   }
 
   // `block0` is 0x8A to 0xA0, `block1` is 0xE1 to 0xEE and `block2` is 0x00
-  // to 0x04.
-  [[nodiscard]] static constexpr Bme68xCalibration
+  // to 0x04. InvalidCalibration when par_t1 (in `block1`) or par_p1 (in
+  // `block0`) reads 0x0000 or 0xFFFF, which also covers a blank `block0` or
+  // `block1`. `block2` holds words that may be 0 on a real part and is not
+  // checked.
+  [[nodiscard]] static constexpr std::expected<Bme68xCalibration, Bme68xError>
   parse_calibration(std::span<const std::uint8_t, kCalibration0Size> block0,
                     std::span<const std::uint8_t, kCalibration1Size> block1,
                     std::span<const std::uint8_t, kCalibration2Size> block2)
@@ -540,7 +589,7 @@ public:
     using bosch_detail::s8;
     using bosch_detail::u16_le;
     // Index = address - 0x8A, 0xE1 or 0x00.
-    return {
+    const Bme68xCalibration c{
         .t1 = u16_le(block1[8], block1[9]),
         .t2 = s16_le(block0[0], block0[1]),
         .t3 = s8(block0[2]),
@@ -571,6 +620,9 @@ public:
         .range_switching_error =
             static_cast<std::int8_t>(s8(block2[4] & 0xF0) / 16),
     };
+    if (bosch_detail::stuck_word(c.t1) || bosch_detail::stuck_word(c.p1))
+      return std::unexpected(Bme68xError::InvalidCalibration);
+    return c;
   }
 
   // `data` is one 17-byte field from 0x1D, 0x2E or 0x3F.
@@ -754,10 +806,20 @@ public:
         compensate_temperature(calibration, raw.temperature);
     if (!temperature)
       return values;
+    if (temperature->centi_c < kMinTemperatureCentiC ||
+        temperature->centi_c > kMaxTemperatureCentiC) {
+      values.out_of_range = true;
+      return values;
+    }
     values.temperature_c = static_cast<float>(temperature->centi_c) / 100.0f;
     if (const auto pressure = compensate_pressure_pa(
-            calibration, temperature->t_fine, raw.pressure))
-      values.pressure_hpa = static_cast<float>(*pressure) / 100.0f;
+            calibration, temperature->t_fine, raw.pressure)) {
+      if (*pressure < std::uint32_t{kMinPressurePa} ||
+          *pressure > std::uint32_t{kMaxPressurePa})
+        values.out_of_range = true;
+      else
+        values.pressure_hpa = static_cast<float>(*pressure) / 100.0f;
+    }
     if (const auto humidity = compensate_humidity_milli_percent(
             calibration, temperature->centi_c, raw.humidity)) {
       const auto clamped = *humidity < 0 ? 0 : *humidity > 100000 ? 100000 : *humidity;
