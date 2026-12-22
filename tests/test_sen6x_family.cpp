@@ -132,6 +132,10 @@ static_assert([] {
   return true;
 }());
 static_assert(!Sen6x::variant_from_product_type("SEN66").has_value());
+// Not cut at an embedded NUL, and no trailing newline.
+static_assert(!Sen6x::variant_from_product_type(std::string_view("00085300\0x",
+                                                                 10)));
+static_assert(!Sen6x::variant_from_product_type("00085300\n"));
 
 // Command groups of table 27 and capabilities of the product overview.
 static_assert(!layout_of(Sen6xVariant::Sen62).groups.co2);

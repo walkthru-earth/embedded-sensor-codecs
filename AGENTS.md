@@ -96,9 +96,9 @@ Only ESP32-S3 on ESP-IDF 6.1.1 (commit
 The only dated bench record is one SEN63C identity read with 1.2.0 on
 2026-12-21 UTC, on an ESP32-S3 with sensor firmware 5.2 (firmware issue 292).
 `idf_component.yml` has no `targets` list, as in embedded-h3-location. Keep the
-README saying plainly that this is not a claim of support. Do not claim C3, C6, P4 or any other chip in docs, the
-manifest or CI until a board of that chip has a dated bench record. Host tests
-do not prove hardware behavior.
+README saying plainly that this is not a claim of support. Do not claim C3, C6,
+P4 or any other chip in docs, the manifest or CI until a board of that chip has
+a dated bench record. Host tests do not prove hardware behavior.
 
 ## Gates
 

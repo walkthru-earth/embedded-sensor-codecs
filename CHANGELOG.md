@@ -7,6 +7,11 @@ All notable changes to this project are listed here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `Sen6x::kProductTypePrefix`, the `0x` that datasheet table 43 prints before
+  the 8 digits of each product type.
+
 ### Fixed
 
 - `Sen6x::identify()` and `variant_from_product_type()` accept the product
