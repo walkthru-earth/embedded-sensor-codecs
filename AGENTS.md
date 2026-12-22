@@ -73,6 +73,7 @@ The first consumer is the OpenSensor firmware
   `static_assert` may read it, since the compiler rejects the bad read.
 - `ENABLE_LIBRARY_ASSERTIONS` turns on `_GLIBCXX_ASSERTIONS` and libc++
   extensive hardening, which abort on such a read. Both presets and CI set it.
+  The libc++ macro needs libc++ 18 or later and does nothing before that.
 - `tests/negative/` holds sources that must not compile, each with the
   expected diagnostic text in `CMakeLists.txt`. A new compile time guard needs
   a negative compile.
@@ -92,11 +93,12 @@ paths. The component manager needs the checkout folder to be named
 
 Only ESP32-S3 on ESP-IDF 6.1.1 (commit
 `051e4c4eb20346e043cdd47bc388fde75ff8af63`, the firmware pin) is built in CI.
-This release has not run on a board. `idf_component.yml` has no `targets`
-list, as in embedded-h3-location. Keep the README saying plainly that this is
-not a claim of support. Do not claim C3, C6, P4 or any other chip in docs, the
-manifest or CI until a board of that chip has a dated bench record. Host tests
-do not prove hardware behavior.
+The only dated bench record is one SEN63C identity read with 1.2.0 on
+2026-12-21 UTC, on an ESP32-S3 with sensor firmware 5.2 (firmware issue 292).
+`idf_component.yml` has no `targets` list, as in embedded-h3-location. Keep the
+README saying plainly that this is not a claim of support. Do not claim C3, C6,
+P4 or any other chip in docs, the manifest or CI until a board of that chip has
+a dated bench record. Host tests do not prove hardware behavior.
 
 ## Gates
 
@@ -140,10 +142,13 @@ a row in `THIRD_PARTY_NOTICES.md` and `NOTICE`, and `license` in
    notes go in the GitHub release.
 
    ```sh
-   git tag vX.Y.Z <full merge commit sha>
+   git tag --no-sign vX.Y.Z <full merge commit sha>
    git cat-file -t vX.Y.Z   # must print commit, not tag
    git push origin vX.Y.Z
    ```
+
+   `--no-sign` is needed where `tag.gpgSign` is true. Without it git makes a
+   signed, annotated tag and stops to ask for a message.
 
    An annotated tag names a tag object, not the commit. The ESP-IDF component
    manager then locks the tag object in the consumer's `dependencies.lock`,
