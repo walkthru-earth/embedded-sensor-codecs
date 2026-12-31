@@ -22,11 +22,12 @@ CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinn
 | Toolchain | Where it ran |
 | :--- | :--- |
 | GCC 15.2.0 (`esp-15.2.0_20251204`), `-std=gnu++23` | ESP-IDF 6.1.1 example build, local and CI |
-| GCC 14, `-std=c++23` | CI host tests on Ubuntu 24.04 |
+| GCC 15, `-std=c++23` | CI host tests on Ubuntu 26.04 |
 | GCC 16.2.0 (Homebrew), `-std=c++23` | Local host tests on macOS in Release with ASan and UBSan, for 1.2.0 |
 | Apple clang 21 with libc++, `-std=c++23` | Host tests on macOS, local and CI (macOS 26) |
 | Clang 21 with libstdc++, `-std=c++23` | CI host tests on Ubuntu 26.04 |
 | Clang 23 with libstdc++ 16, `-std=c++23` | Local host tests on Fedora 45 |
+| GCC 16.2.1, `-std=c++23` | Local host tests on Fedora 45 |
 
 The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. libstdc++ defines that value from GCC 13 and libc++ from LLVM 17. Clang needs version 19 or later to use the one in libstdc++. Older libraries stop at the `#error` in `version.h`. GCC 13 and LLVM 17 were not run here, the table above lists what did run.
 
@@ -658,7 +659,7 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-Both presets use `clang++` from your `PATH`. The system GCC is not the default because some distributions, such as Fedora, package its sanitizer libraries separately, and the tests then fail to link. To use another compiler, run `cmake --preset dev --fresh -DCMAKE_CXX_COMPILER=g++-14`.
+Both presets use `clang++` from your `PATH`. The system GCC is not the default because some distributions, such as Fedora, package its sanitizer libraries separately, and the tests then fail to link. To use another compiler, run `cmake --preset dev --fresh -DCMAKE_CXX_COMPILER=g++-15`.
 
 Keep `--fresh` when you change the compiler of an existing build folder. Without it CMake resets the cache and drops the build type and the sanitizers, and the configure still succeeds. `--fresh` needs CMake 3.24. With an older CMake, delete the build folder first.
 
