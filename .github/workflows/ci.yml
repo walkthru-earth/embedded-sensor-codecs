@@ -43,25 +43,30 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # The presets of the README and AGENTS.md, as a developer runs them.
+  # The presets of the README and AGENTS.md, as a developer runs them. One job
+  # per system runs both, because hosted macOS runners are scarce.
   host-presets:
-    name: Host preset ${{ matrix.preset }} (${{ matrix.os }}, Clang)
+    name: Host presets (${{ matrix.os }}, Clang)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-26, ubuntu-26.04]
-        preset: [dev, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} --parallel
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }}
+      - name: Preset dev
+        run: |
+          cmake --preset dev
+          cmake --build --preset dev --parallel
+          ctest --preset dev
+      - name: Preset release
+        if: ${{ !cancelled() }}
+        run: |
+          cmake --preset release
+          cmake --build --preset release --parallel
+          ctest --preset release
 
   esp-idf-build:
     name: ESP-IDF v6.1.1 build (${{ matrix.target }})
