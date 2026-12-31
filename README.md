@@ -24,9 +24,11 @@ CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinn
 | GCC 15.2.0 (`esp-15.2.0_20251204`), `-std=gnu++23` | ESP-IDF 6.1.1 example build, local and CI |
 | GCC 14, `-std=c++23` | CI host tests on Ubuntu 24.04 |
 | GCC 16.2.0 (Homebrew), `-std=c++23` | Local host tests on macOS in Release with ASan and UBSan, for 1.2.0 |
-| Apple clang 21 with libc++, `-std=c++23` | Local host tests on macOS |
+| Apple clang 21 with libc++, `-std=c++23` | Host tests on macOS, local and CI (macOS 26) |
+| Clang 21 with libstdc++, `-std=c++23` | CI host tests on Ubuntu 26.04 |
+| Clang 23 with libstdc++ 16, `-std=c++23` | Local host tests on Fedora 45 |
 
-The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. libstdc++ defines that value from GCC 13 and libc++ from LLVM 17. Older libraries stop at the `#error` in `version.h`. GCC 13 and LLVM 17 were not run here, the table above lists what did run.
+The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. libstdc++ defines that value from GCC 13 and libc++ from LLVM 17. Clang needs version 19 or later to use the one in libstdc++. Older libraries stop at the `#error` in `version.h`. GCC 13 and LLVM 17 were not run here, the table above lists what did run.
 
 ## What is in it
 
@@ -639,11 +641,29 @@ CI builds `examples/basic` with `CONFIG_APP_REPRODUCIBLE_BUILD=y` from two check
 
 ## Develop
 
+The host tests work the same on macOS and Linux. They need CMake 3.21 or later, Make and Clang.
+
+| System | Clang |
+| :--- | :--- |
+| macOS | Apple clang from the Xcode Command Line Tools, `xcode-select --install` |
+| Linux | Clang 19 or later from your distribution, with its sanitizer runtime. Fedora's `clang` package brings the runtime. Ubuntu 24.04 has Clang 18 by default, which is too old |
+
 ```bash
 cmake --preset dev        # Debug, ASan, UBSan and library assertions, writes build/compile_commands.json for clangd
 cmake --build --preset dev
 ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
+```
+
+Both presets use `clang++` from your `PATH`. The system GCC is not the default because some distributions, such as Fedora, package its sanitizer libraries separately, and the tests then fail to link. To use another compiler, name it with `cmake --preset dev --fresh -DCMAKE_CXX_COMPILER=g++-14`. A build folder keeps the compiler of its first configure, and `--fresh` (CMake 3.24 or later) starts it again.
+
+The ESP-IDF build is also the same on both systems. Install ESP-IDF 6.1.1 with [Espressif's guide for Linux and macOS](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/linux-macos-setup.html), then run this from the repository root.
+
+```bash
+. "$IDF_PATH/export.sh"
+cd examples/basic
+idf.py set-target esp32s3
+idf.py build
 ```
 
 All tests run on fake buses. `test_pms_frame`, `test_pms_status`, `test_sen6x`, `test_ltr553`, `test_max17048` and `test_module` are ported from the firmware host tests (`pms-frame-test`, `pms-wake-test`, `sen6x-test`, `ltr553-test`, `max17048-test` and the board-neutral part of `sensor-module-test`). `test_pms_answer` (with a reference copy of the release 1.0.0 parser), `test_sps30`, `test_sen5x`, `test_sensirion_0x69` (on the shared fake bus in `tests/fake_sensirion_bus.h`), `test_sgp4x`, `test_sfa30`, `test_ens160`, `test_sen6x_family`, `test_scd4x`, `test_scd30`, `test_senseair_s8`, `test_mhz19`, the rename tests in `test_module` and the temperature and humidity tests (`test_sht4x`, `test_sht3x`, `test_sht2x`, `test_hdc1080`, `test_aht2x`, `test_climate_identify`, on the shared fake bus in `tests/climate_fake_bus.h`), the Bosch tests (`test_bme280`, `test_bme68x`, `test_bmp3xx`, `test_bmp5xx`, `test_bosch_identify`, on `tests/bosch_fake_bus.h`) and `test_i2c_scan` were written here. `test_headers` compiles every header with `-fno-exceptions -fno-rtti`. `test_check` covers `fails_with()` in `tests/check.h`, the helper the tests use to expect an error. The `refuses_*` tests build sources in `tests/negative/` that must fail, a module column missing from the table, a rename of an unknown, unselected or repeated column, two modules on one board column, a PMS layout table with two quantities on one word, a dropped `[[nodiscard]]` result or identity from each driver family, a CRC word or reply of the wrong size, a string reply over 16 words, an SFA30 UART payload over 255 bytes, a `climate_crc8` span without a fixed extent, SHT4x, SHT3x and AHT20 replies of the wrong length, a SEN6x descriptor with a word count out of range, PM, RH and T out of order, a sentinel that disagrees with its type, a field past its reply, a repeated field, a raw field among measured values or the other way round, or capabilities and command groups that disagree with its fields, and a reply passed to the decode of another SEN6x variant or an unknown variant, an S8 read of 0 or more than 6 registers, an MH-Z19C command its manual does not document, a SEN5x, SGP4x or ENS160 reply of the wrong size, a SEN5x descriptor table with a row whose bit is not its variant's, a repeated variant or members that disagree with `kSen5xAllMembers`, a Bosch calibration or data block one byte short, and an I2C scan table with rows out of order, a row outside its family's addresses, a family address with no row, a row without a helper or with another family's helper, and a group helper at the wrong address or on rows whose hazards differ, and check the diagnostic names the reason.

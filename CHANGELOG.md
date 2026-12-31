@@ -12,6 +12,12 @@ All notable changes to this project are listed here. The format follows
 - `Sen6x::kProductTypePrefix`, the `0x` that datasheet table 43 prints before
   the 8 digits of each product type.
 
+### Changed
+
+- The `dev` and `release` host presets use `clang++` on macOS and Linux. With
+  the system GCC they failed to link on Fedora, which packages libasan and
+  libubsan separately. CI runs both presets on macOS and Ubuntu.
+
 ### Fixed
 
 - `Sen6x::identify()` and `variant_from_product_type()` accept the product

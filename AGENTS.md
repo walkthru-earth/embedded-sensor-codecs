@@ -108,7 +108,14 @@ Run all of these before a pull request.
 - the same with the `release` preset
 - the ESP-IDF build of `examples/basic` for `esp32s3`
 
-CI runs the same jobs. Every action is pinned by full SHA with a version
+Both presets use `clang++` on macOS and Linux, through `CXX` in the preset's
+`environment`. Do not move it to `CMAKE_CXX_COMPILER` in `cacheVariables`.
+When that changes the compiler of an existing build folder, CMake resets the
+cache and drops the build type and the sanitizers without an error. Commands
+in the docs must work on both systems.
+
+CI runs the same jobs, the presets on macOS and Ubuntu, and the host tests
+with GCC 14. Every action is pinned by full SHA with a version
 comment, and the `espressif/idf` image by digest.
 
 ## Licensing
