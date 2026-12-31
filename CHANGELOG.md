@@ -17,13 +17,13 @@ All notable changes to this project are listed here. The format follows
 - The `dev` and `release` host presets use `clang++` on macOS and Linux. With
   the system GCC they failed to link on Fedora, which packages libasan and
   libubsan separately. CI runs both presets on macOS and Ubuntu.
-- CI runs on Ubuntu 26.04, and the GCC host tests use GCC 15 beside 14.
+- CI runs on Ubuntu 26.04, and the GCC host tests use GCC 13, 14 and 15.
 - The macOS CI job uses Xcode 27 in place of 26.
 
 ### Fixed
 
 - `sen6x.h`, and `i2c_scan.h` which includes it, compile with GCC 13 again.
-  1.2.0 needed GCC 14 for them. CI now runs the host tests with GCC 13.
+  1.2.0 needed GCC 14 for them.
 - `Sen6x::identify()` and `variant_from_product_type()` accept the product
   type without its leading `0x`, for every member. The datasheet prints
   `0x00085700` for the SEN63C, Sensirion's drivers list `00085700`, and one
