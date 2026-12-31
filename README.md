@@ -641,12 +641,15 @@ CI builds `examples/basic` with `CONFIG_APP_REPRODUCIBLE_BUILD=y` from two check
 
 ## Develop
 
-The host tests work the same on macOS and Linux. They need CMake 3.21 or later, Make and Clang.
+The host commands are the same on macOS and Linux. They need Clang, CMake 3.21 or later and Make.
 
-| System | Clang |
+| System | Install |
 | :--- | :--- |
-| macOS | Apple clang from the Xcode Command Line Tools, `xcode-select --install` |
-| Linux | Clang 19 or later from your distribution, with its sanitizer runtime. Fedora's `clang` package brings the runtime. Ubuntu 24.04 has Clang 18 by default, which is too old |
+| macOS | `xcode-select --install`, then CMake from [cmake.org](https://cmake.org/download/) or `brew install cmake` |
+| Fedora | `sudo dnf install clang cmake make` |
+| Ubuntu 26.04 | `sudo apt install clang cmake make` |
+
+On Linux, Clang must be version 19 or later. The default Clang 18 of Ubuntu 24.04 is too old.
 
 ```bash
 cmake --preset dev        # Debug, ASan, UBSan and library assertions, writes build/compile_commands.json for clangd
@@ -655,12 +658,13 @@ ctest --preset dev
 cmake --preset release && cmake --build --preset release && ctest --preset release
 ```
 
-Both presets use `clang++` from your `PATH`. The system GCC is not the default because some distributions, such as Fedora, package its sanitizer libraries separately, and the tests then fail to link. To use another compiler, name it with `cmake --preset dev --fresh -DCMAKE_CXX_COMPILER=g++-14`. A build folder keeps the compiler of its first configure, and `--fresh` (CMake 3.24 or later) starts it again.
+Both presets use `clang++` from your `PATH`. The system GCC is not the default because some distributions, such as Fedora, package its sanitizer libraries separately, and the tests then fail to link. To use another compiler, run `cmake --preset dev --fresh -DCMAKE_CXX_COMPILER=g++-14`.
 
-The ESP-IDF build is also the same on both systems. Install ESP-IDF 6.1.1 with [Espressif's guide for Linux and macOS](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/linux-macos-setup.html), then run this from the repository root.
+Keep `--fresh` when you change the compiler of an existing build folder. Without it CMake resets the cache and drops the build type and the sanitizers, and the configure still succeeds. `--fresh` needs CMake 3.24. With an older CMake, delete the build folder first.
+
+**ESP-IDF build.** CI builds the example on Linux only. It has not been run on macOS. Install ESP-IDF 6.1.1 with Espressif's guide for [macOS](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/macos-setup.html) or [Linux](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/linux-setup.html). [Activate it](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/linux-macos-start-project.html#activate-the-environment) in your terminal, then run this from the repository root.
 
 ```bash
-. "$IDF_PATH/export.sh"
 cd examples/basic
 idf.py set-target esp32s3
 idf.py build
