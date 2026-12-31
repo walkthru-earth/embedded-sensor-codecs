@@ -19,14 +19,15 @@ env:
 
 jobs:
   host-tests:
-    name: Host tests (${{ matrix.build_type }}, GCC 14, ASan + UBSan + library assertions)
-    runs-on: ubuntu-24.04
+    name: Host tests (${{ matrix.build_type }}, GCC ${{ matrix.gcc }}, ASan + UBSan + library assertions)
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
         build_type: [Debug, Release]
+        gcc: [14, 15]
     env:
-      CXX: g++-14
+      CXX: g++-${{ matrix.gcc }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # xcode-27 is GitHub's label for its macOS 27 image.
+        # xcode-27 is GitHub's image for Xcode 27, on macOS 27 today.
         os: [xcode-27, ubuntu-26.04]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +72,7 @@ jobs:
 
   esp-idf-build:
     name: ESP-IDF v6.1.1 build (${{ matrix.target }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
     strategy:
       fail-fast: false
@@ -110,7 +111,7 @@ jobs:
 
   reproducible:
     name: Reproducible image (two checkout paths)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
