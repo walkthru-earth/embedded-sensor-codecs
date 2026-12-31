@@ -24,7 +24,7 @@ CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinn
 | GCC 15.2.0 (`esp-15.2.0_20251204`), `-std=gnu++23` | ESP-IDF 6.1.1 example build, local and CI |
 | GCC 15, `-std=c++23` | CI host tests on Ubuntu 26.04 |
 | GCC 16.2.0 (Homebrew), `-std=c++23` | Local host tests on macOS in Release with ASan and UBSan, for 1.2.0 |
-| Apple clang 21 with libc++, `-std=c++23` | Host tests on macOS, local and CI (macOS 26) |
+| Apple clang 21 with libc++, `-std=c++23` | Host tests on macOS, local and CI (macOS 27) |
 | Clang 21 with libstdc++, `-std=c++23` | CI host tests on Ubuntu 26.04 |
 | Clang 23 with libstdc++ 16, `-std=c++23` | Local host tests on Fedora 45 |
 | GCC 16.2.1, `-std=c++23` | Local host tests on Fedora 45 |
