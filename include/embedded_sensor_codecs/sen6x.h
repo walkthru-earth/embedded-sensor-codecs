@@ -489,7 +489,9 @@ template <std::size_t N>
     detail::sen6x_layout_common_words_out_of_order();
   detail::sen6x_check_fields(layout.value_fields, layout.value_words, false);
   detail::sen6x_check_fields(layout.raw_fields, layout.raw_words, true);
-  const auto has = [&](Sen6xQuantity q) {
+  // consteval, because GCC 13 has no P2564. Without it the lambda is not an
+  // immediate function, and its call of sen6x_has() must be a constant alone.
+  const auto has = [&](Sen6xQuantity q) consteval {
     return detail::sen6x_has(layout.value_fields, layout.value_words, q);
   };
   const auto &caps = layout.capabilities;

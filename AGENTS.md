@@ -49,6 +49,9 @@ The first consumer is the OpenSensor firmware
   `-std=c++23`. Under ESP-IDF the component appends `-std=gnu++23` last,
   because IDF 6.1 adds `gnu++26` build wide. CI checks the last `-std` flag.
   Not C++26 yet.
+- CI also runs the host tests with GCC 13, the minimum. GCC 13 has no P2564,
+  so a lambda that calls a `consteval` function with its own parameters or
+  captures must be `consteval` too.
 - Fallible calls return `std::expected<T, Error>`. `Error` is an error only
   `enum class [[nodiscard]]` with no success value. Never call `.value()`, it
   aborts under `-fno-exceptions`. Use `has_value()`, `*` or `value_or()`.
