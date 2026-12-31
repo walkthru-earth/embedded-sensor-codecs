@@ -17,7 +17,8 @@ All notable changes to this project are listed here. The format follows
 - The `dev` and `release` host presets use `clang++` on macOS and Linux. With
   the system GCC they failed to link on Fedora, which packages libasan and
   libubsan separately. CI runs both presets on macOS and Ubuntu.
-- CI runs on Ubuntu 26.04, and the GCC host tests use GCC 15 in place of 14.
+- CI runs on Ubuntu 26.04, and the GCC host tests use GCC 15 beside 14.
+- The macOS CI job uses Xcode 27 in place of 26.
 
 ### Fixed
 

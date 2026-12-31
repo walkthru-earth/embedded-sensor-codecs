@@ -19,14 +19,15 @@ env:
 
 jobs:
   host-tests:
-    name: Host tests (${{ matrix.build_type }}, GCC 15, ASan + UBSan + library assertions)
+    name: Host tests (${{ matrix.build_type }}, GCC ${{ matrix.gcc }}, ASan + UBSan + library assertions)
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
         build_type: [Debug, Release]
+        gcc: [14, 15]
     env:
-      CXX: g++-15
+      CXX: g++-${{ matrix.gcc }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # xcode-27 is GitHub's label for its macOS 27 image.
+        # xcode-27 is GitHub's image for Xcode 27, on macOS 27 today.
         os: [xcode-27, ubuntu-26.04]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

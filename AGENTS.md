@@ -115,7 +115,7 @@ cache and drops the build type and the sanitizers without an error. Commands
 in the docs must work on both systems.
 
 CI runs the same jobs, the presets on macOS and Ubuntu, and the host tests
-with GCC 15. Every action is pinned by full SHA with a version
+with GCC 14 and 15. Every action is pinned by full SHA with a version
 comment, and the `espressif/idf` image by digest.
 
 ## Licensing
