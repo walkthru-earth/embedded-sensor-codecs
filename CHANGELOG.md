@@ -22,6 +22,8 @@ All notable changes to this project are listed here. The format follows
 
 ### Fixed
 
+- `sen6x.h`, and `i2c_scan.h` which includes it, compile with GCC 13 again.
+  1.2.0 needed GCC 14 for them. CI now runs the host tests with GCC 13.
 - `Sen6x::identify()` and `variant_from_product_type()` accept the product
   type without its leading `0x`, for every member. The datasheet prints
   `0x00085700` for the SEN63C, Sensirion's drivers list `00085700`, and one

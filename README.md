@@ -21,6 +21,7 @@ CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinn
 
 | Toolchain | Where it ran |
 | :--- | :--- |
+| GCC 13.4, `-std=c++23`, the oldest GCC accepted | CI host tests on Ubuntu 26.04 |
 | GCC 15.2.0 (`esp-15.2.0_20251204`), `-std=gnu++23` | ESP-IDF 6.1.1 example build, local and CI |
 | GCC 14 and 15, `-std=c++23` | CI host tests on Ubuntu 26.04 |
 | GCC 16.2.0 (Homebrew), `-std=c++23` | Local host tests on macOS in Release with ASan and UBSan, for 1.2.0 |
@@ -29,7 +30,7 @@ CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinn
 | Clang 23 with libstdc++ 16, `-std=c++23` | Local host tests on Fedora 45 |
 | GCC 16.2.1, `-std=c++23` | Local host tests on Fedora 45 |
 
-The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. libstdc++ defines that value from GCC 13 and libc++ from LLVM 17. Clang needs version 19 or later to use the one in libstdc++. Older libraries stop at the `#error` in `version.h`. GCC 13 and LLVM 17 were not run here, the table above lists what did run.
+The headers need `__cpp_lib_expected >= 202211L`, the C++23 `std::expected`. libstdc++ defines that value from GCC 13 and libc++ from LLVM 17. Clang needs version 19 or later to use the one in libstdc++. Older libraries stop at the `#error` in `version.h`. LLVM 17 was not run here, the table above lists what did run.
 
 ## What is in it
 
