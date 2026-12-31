@@ -1,4 +1,4 @@
-version: "1.2.0"
+version: "1.3.0"
 description: "C++23 sensor codecs for ESP-IDF over borrowed bus callbacks, with read-only identify, per variant decode and command gating. Plantower PMS frames with layout detection, Sensirion SEN5x, SEN6x, SPS30, SGP4x, SFA30, SCD4x, SCD30, SHT4x, SHT3x and SHT2x, TE HTU21D, Silicon Labs Si70xx, TI HDC1080, Aosong AHT, ScioSense ENS160, Senseair S8, Winsen MH-Z19, Bosch BMP280, BME280, BME68x, BMP3xx and BMP5xx, Lite-On LTR-553 and Analog Devices MAX17048, a read-only I2C scan planner, and the board-neutral OpenSensor module column mapping. No heap, no exceptions."
 url: "https://github.com/walkthru-earth/embedded-sensor-codecs"
 repository: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"

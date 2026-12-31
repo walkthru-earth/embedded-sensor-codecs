@@ -5,7 +5,54 @@ All notable changes to this project are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The public API is the headers in
 `include/embedded_sensor_codecs/`.
 
-## Unreleased
+## [1.3.0]
+
+The release date is on the [v1.3.0 release page][1.3.0-release].
+
+This release names a SEN6x whose product type comes without `0x`, and
+builds with GCC 13 again. Nothing was removed or renamed, and no function
+signature changed.
+
+### Upgrading from 1.2.0
+
+- Change the pin to `v1.3.0`. Code that built with 1.2.0 needs no change to
+  build.
+- If you do not use `sen6x.h` or `i2c_scan.h`, no result changes except the
+  version number in `version.h`.
+- If you call `Sen6x::identify()` or scan for a SEN6x, read "Results that can
+  differ" below. Only a sensor that sends its product type without `0x` is
+  affected.
+- If you call `activate_sht_heater()`, do not use its return as the sign that
+  the heating is over. Poll `sht_heater_measurements()` every
+  `kShtHeaterPollMs` until both values are set, then wait
+  `kShtHeaterSettleMs` before the next start.
+- A board that calls `assume_variant()` because `identify()` found no variant
+  can keep that call.
+
+### Results that can differ
+
+For a SEN6x that sends its product type without `0x`.
+
+- `Sen6x::identify()` names the variant. 1.2.0 left `variant` empty.
+  `product_name` is now empty in that identity, because the name is read only
+  when the type names no variant. Call `product_name()` if you need it.
+- Commands of that variant that 1.2.0 refused with `NotSupported` now reach
+  the sensor, such as `read_values()`, `read_raw_values()` and, on a SEN63C,
+  `read_sen63c_values()`.
+- `activate_sht_heater()` returns after 20 ms in place of 1300 ms when the
+  sensor firmware is at or above the version in datasheet table 51. For the
+  SEN63C that is 5.0.
+- The 24 s CO2 conditioning window no longer applies to a SEN62, SEN65, SEN66
+  or SEN68 found this way. It still applies to the SEN63C and SEN69C.
+- `run_scan()` reports the member in place of variant 0 with
+  `UnknownVariant`. When the board declared another SEN6x member, the outcome
+  is now `Conflict`.
+
+### Not verified
+
+- One SEN63C with sensor firmware 5.2 sent its product type without `0x` on
+  2026-12-21 UTC. The other five members were not measured.
+- The fix passed host tests on a fake bus. It has not run on a board.
 
 ### Added
 
@@ -13,6 +60,8 @@ All notable changes to this project are listed here. The format follows
   the 8 digits of each product type.
 
 ### Changed
+
+These change development and CI only.
 
 - The `dev` and `release` host presets use `clang++` on macOS and Linux. With
   the system GCC they failed to link on Fedora, which packages libasan and
@@ -26,10 +75,8 @@ All notable changes to this project are listed here. The format follows
   1.2.0 needed GCC 14 for them.
 - `Sen6x::identify()` and `variant_from_product_type()` accept the product
   type without its leading `0x`, for every member. The datasheet prints
-  `0x00085700` for the SEN63C, Sensirion's drivers list `00085700`, and one
-  SEN63C with sensor firmware 5.2 sent `00085700` on 2026-12-21 UTC. 1.2.0
-  then gave an identity with no variant and refused `read_sen63c_values()`.
-  Any other text still gives no variant.
+  `0x00085700` for the SEN63C, and Sensirion's drivers list `00085700`. Any
+  other text still gives no variant.
 
 ## [1.2.0] - 2026-12-21
 
@@ -397,5 +444,7 @@ its changes are listed here.
   firmware host tests, plus negative compiles, and an ESP-IDF 6.1.1 build of
   `examples/basic` for ESP32-S3 in CI.
 
+[1.3.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/compare/v1.2.0...v1.3.0
+[1.3.0-release]: https://github.com/walkthru-earth/embedded-sensor-codecs/releases/tag/v1.3.0
 [1.2.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/compare/v1.0.0...v1.2.0
 [1.0.0]: https://github.com/walkthru-earth/embedded-sensor-codecs/releases/tag/v1.0.0

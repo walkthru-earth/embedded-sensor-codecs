@@ -15,7 +15,7 @@ Built and maintained by **[Walkthru.Earth](https://walkthru.earth)** for the [Op
 | ESP32-S3 | 6.1.1 (commit `051e4c4e`) | The only target CI builds. Bench evidence covers one SEN63C identity read, see below |
 | Any other chip | | Not verified and not claimed |
 
-The manifest has no `targets` list, as in [embedded-h3-location](https://github.com/walkthru-earth/embedded-h3-location), so the component manager and the registry do not limit the chip. That is not a claim of support. CI builds only for ESP32-S3, and the only dated bench record of this library is one identity read. On 2026-12-21 UTC version 1.2.0 ran on an ESP32-S3 (Waveshare ESP32-S3-ePaper-3.97) with one SEN63C, sensor firmware 5.2. The product type (0xD002) answered `00085700` and the product name (0xD014) `SEN63C`, idle and while measuring. Version 1.2.0 did not match that text to a variant, which is fixed since, and the fix itself has not run on a board. The record is [firmware issue 292](https://github.com/walkthru-earth/opensensor-space-firmware/issues/292#issuecomment-7930943594). The OpenSensor firmware builds its sensor drivers from this library. Other chips are not blocked, but nothing has built or run there.
+The manifest has no `targets` list, as in [embedded-h3-location](https://github.com/walkthru-earth/embedded-h3-location), so the component manager and the registry do not limit the chip. That is not a claim of support. CI builds only for ESP32-S3, and the only dated bench record of this library is one identity read. On 2026-12-21 UTC version 1.2.0 ran on an ESP32-S3 (Waveshare ESP32-S3-ePaper-3.97) with one SEN63C, sensor firmware 5.2. The product type (0xD002) answered `00085700` and the product name (0xD014) `SEN63C`, idle and while measuring. Version 1.2.0 did not match that text to a variant, which 1.3.0 fixes, and the fix itself has not run on a board. The record is [firmware issue 292](https://github.com/walkthru-earth/opensensor-space-firmware/issues/292#issuecomment-7930943594). The OpenSensor firmware builds its sensor drivers from this library. Other chips are not blocked, but nothing has built or run there.
 
 CI builds `examples/basic` for ESP32-S3 in the `espressif/idf:v6.1.1` image pinned by digest, with `all_headers.cpp` including every public header at the SDK's default dialect, builds it again from a second checkout path and compares the images, and runs the host tests in Debug and Release with ASan, UBSan and the standard library assertions.
 
@@ -93,14 +93,14 @@ The library never starts a bus, picks a pin, spawns a task or logs. Each driver 
 
 ### ESP-IDF
 
-For a git dependency the [IDF Component Manager](https://docs.espressif.com/projects/idf-component-manager/en/latest/reference/manifest_file.html) reads `version` as a git ref, a tag, branch or commit, not a version range. Pin a release tag, `v1.2.0` or later.
+For a git dependency the [IDF Component Manager](https://docs.espressif.com/projects/idf-component-manager/en/latest/reference/manifest_file.html) reads `version` as a git ref, a tag, branch or commit, not a version range. Pin a release tag, `v1.3.0` or later.
 
 ```yaml
 dependencies:
   idf: ">=6.1"
   walkthru-earth/embedded-sensor-codecs:
     git: "https://github.com/walkthru-earth/embedded-sensor-codecs.git"
-    version: "v1.2.0"
+    version: "v1.3.0"
 ```
 
 ESP-IDF 6.1 compiles C++ as `gnu++26` by default. That is fine for the public headers. This component compiles its own source as `gnu++23`, so an SDK default change cannot move its dialect. [`examples/basic`](examples/basic) is a minimal project.
@@ -112,7 +112,7 @@ include(FetchContent)
 FetchContent_Declare(
   embedded_sensor_codecs
   GIT_REPOSITORY https://github.com/walkthru-earth/embedded-sensor-codecs.git
-  GIT_TAG v1.2.0
+  GIT_TAG v1.3.0
 )
 FetchContent_MakeAvailable(embedded_sensor_codecs)
 target_link_libraries(my_app PRIVATE walkthru_earth::embedded_sensor_codecs)
