@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. Every other run gets its
+# own group, so a run on main or a tag is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Every action is pinned by full commit SHA. The container is pinned by digest
 # to ESP-IDF v6.1.1, the same IDF the OpenSensor firmware pins in
 # tools/idf-dependencies.lock. The job checks the commit below inside it.
@@ -25,7 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         build_type: [Debug, Release]
-        gcc: [14, 15]
+        # 13 is the oldest GCC that version.h accepts.
+        gcc: [13, 14, 15]
     env:
       CXX: g++-${{ matrix.gcc }}
     steps:
@@ -69,32 +76,6 @@ jobs:
           cmake --preset release
           cmake --build --preset release --parallel
           ctest --preset release
-
-  # GCC 13 is the oldest GCC that version.h accepts.
-  minimum-gcc:
-    name: Host tests (${{ matrix.build_type }}, GCC 13, ASan + UBSan + library assertions)
-    runs-on: ubuntu-26.04
-    strategy:
-      fail-fast: false
-      matrix:
-        build_type: [Debug, Release]
-    env:
-      CXX: g++-13
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Configure
-        run: >
-          cmake -B build
-          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          -DBUILD_TESTING=ON
-          -DENABLE_SANITIZERS=ON
-          -DENABLE_LIBRARY_ASSERTIONS=ON
-      - name: Build
-        run: cmake --build build --parallel
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
 
   esp-idf-build:
     name: ESP-IDF v6.1.1 build (${{ matrix.target }})
